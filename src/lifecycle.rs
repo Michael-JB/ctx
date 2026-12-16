@@ -10,6 +10,8 @@ use crate::config::Config;
 use crate::contexts::{self, Context};
 use crate::errors::{Result, msg};
 use crate::multiplexer::{Multiplexer, Session};
+
+pub use crate::builtins::Launch;
 use crate::proc::carry_env;
 use crate::repos;
 
@@ -145,23 +147,19 @@ impl<'a> Lifecycle<'a> {
 
     /// Open the context's session, creating it if it does not exist. An
     /// archived context is unarchived first; the result says whether it was.
-    /// `values` feed the layout's builtin panes, and only when this call
-    /// creates the session. Pass them, possibly empty, for a new context.
-    /// Pass None for a context that had a session before, so that builtins
-    /// resume.
-    pub fn open(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<bool> {
+    /// `launch` only has an effect when this call creates the session.
+    pub fn open(&self, ctx: &Context, launch: Launch) -> Result<bool> {
         let unarchived = contexts::is_archived(ctx);
         if unarchived {
             contexts::unarchive_context(ctx)?;
         }
-        self.enter(ctx, values)?;
+        self.enter(ctx, launch)?;
         Ok(unarchived)
     }
 
-    /// Create the context's session without attaching to it. `values` are
-    /// as in `open`.
-    pub fn start(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<()> {
-        self.mux.create(&self.session(ctx, values))?;
+    /// Create the context's session without attaching to it.
+    pub fn start(&self, ctx: &Context, launch: Launch) -> Result<()> {
+        self.mux.create(&self.session(ctx, launch))?;
         Ok(())
     }
 
@@ -170,16 +168,16 @@ impl<'a> Lifecycle<'a> {
         self.mux.is_current(&ctx.dir_name())
     }
 
-    fn enter(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<()> {
+    fn enter(&self, ctx: &Context, launch: Launch) -> Result<()> {
         // Before, not after: an attach that takes over the terminal only
         // returns when the user detaches.
         contexts::touch(ctx);
-        self.mux.open(&self.session(ctx, values))?;
+        self.mux.open(&self.session(ctx, launch))?;
         Ok(())
     }
 
-    /// The session of the context. `values` are as in `open`.
-    fn session(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Session {
+    /// The session of the context.
+    fn session(&self, ctx: &Context, launch: Launch) -> Session {
         let mut env = vec![(
             crate::envfile::SESSION_VARIABLE.to_string(),
             crate::envfile::context_file(&ctx.path)
@@ -198,7 +196,7 @@ impl<'a> Lifecycle<'a> {
             key: ctx.dir_name(),
             cwd: ctx.path.clone(),
             env,
-            layout: crate::layout::resolve_layout(&self.cfg.layout, values, ctx),
+            layout: crate::layout::resolve_layout(&self.cfg.layout, launch, ctx),
         }
     }
 
@@ -259,7 +257,7 @@ impl<'a> Lifecycle<'a> {
             if other.path == ctx.path || !self.mux.exists(&other.dir_name()) {
                 continue;
             }
-            if self.enter(&other, None).is_ok() {
+            if self.enter(&other, Launch::Resume).is_ok() {
                 return;
             }
         }
@@ -934,7 +932,9 @@ mod tests {
         archive_context(&ctx).unwrap();
         let mux = FakeMux::default();
 
-        let unarchived = Lifecycle::new(&env.cfg, &mux).open(&ctx, None).unwrap();
+        let unarchived = Lifecycle::new(&env.cfg, &mux)
+            .open(&ctx, Launch::Resume)
+            .unwrap();
 
         assert!(unarchived);
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
@@ -1036,7 +1036,9 @@ mod tests {
         let renamed = rename_context(&env.cfg, &ctx, "second").unwrap();
         let mux = FakeMux::default();
 
-        Lifecycle::new(&env.cfg, &mux).open(&renamed, None).unwrap();
+        Lifecycle::new(&env.cfg, &mux)
+            .open(&renamed, Launch::Resume)
+            .unwrap();
 
         assert_eq!(mux.opened(), ["first"]);
     }
@@ -1047,7 +1049,9 @@ mod tests {
         let ctx = create(&env, "origin", "feat");
         let mux = FakeMux::default();
 
-        Lifecycle::new(&env.cfg, &mux).start(&ctx, None).unwrap();
+        Lifecycle::new(&env.cfg, &mux)
+            .start(&ctx, Launch::Resume)
+            .unwrap();
 
         let session = mux.state().sessions[0].clone();
         assert_eq!(session.cwd, ctx.path);
@@ -1070,7 +1074,7 @@ mod tests {
         let values = HashMap::from([("prompt".to_string(), "hi".to_string())]);
 
         Lifecycle::new(&env.cfg, &mux)
-            .open(&ctx, Some(&values))
+            .open(&ctx, Launch::Fresh(&values))
             .unwrap();
 
         let commands = mux.commands();
