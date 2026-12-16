@@ -215,6 +215,7 @@ impl<'a> Lifecycle<'a> {
             // The directory name, so that a rename leaves the session alone.
             key: ctx.dir_name(),
             cwd: ctx.path.clone(),
+            scratch: contexts::meta_dir(&ctx.path).join("session"),
             env,
             panes: crate::layout::resolve_layout(&self.cfg.layout, launch, &place),
         }

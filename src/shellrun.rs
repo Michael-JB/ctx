@@ -8,7 +8,7 @@
 //! single line, which execs the command with stdin re-pointed at the
 //! pane's tty.
 
-use std::io::Write;
+use std::path::Path;
 
 use crate::multiplexer::{Pane, Panes, Split};
 use crate::proc::quote;
@@ -34,35 +34,39 @@ esac
 exec "$shell" "$@" 9<&0 <<'CTX_PANE_COMMAND'
 "#;
 
-fn launcher(command: &str) -> std::io::Result<String> {
-    let mut file = tempfile::Builder::new()
-        .prefix("ctx-pane-")
-        .suffix(".sh")
-        .disable_cleanup(true)
-        .tempfile()?;
-    write!(
-        file,
-        "{LAUNCHER_HEAD}exec {command} <&9 9<&-\nCTX_PANE_COMMAND\n"
+fn launcher(command: &str, path: &Path) -> std::io::Result<String> {
+    std::fs::write(
+        path,
+        format!("{LAUNCHER_HEAD}exec {command} <&9 9<&-\nCTX_PANE_COMMAND\n"),
     )?;
-    Ok(format!("sh {}", quote(&file.path().to_string_lossy())))
+    Ok(format!("sh {}", quote(&path.to_string_lossy())))
 }
 
-/// Defer each command pane to a launcher run by the user's shell.
-pub fn via_shell(node: &Panes) -> std::io::Result<Panes> {
+/// Defer each command pane to a launcher run by the user's shell. The
+/// launchers are written to `dir`, replacing those of an earlier call.
+pub fn via_shell(panes: &Panes, dir: &Path) -> std::io::Result<Panes> {
+    std::fs::create_dir_all(dir)?;
+    wrap(panes, dir, &mut 0)
+}
+
+fn wrap(node: &Panes, dir: &Path, count: &mut usize) -> std::io::Result<Panes> {
     Ok(match node {
         Panes::Pane(pane) => match &pane.command {
             None => node.clone(),
-            Some(command) => Panes::Pane(Pane {
-                command: Some(launcher(command)?),
-                focus: pane.focus,
-            }),
+            Some(command) => {
+                *count += 1;
+                Panes::Pane(Pane {
+                    command: Some(launcher(command, &dir.join(format!("pane-{count}.sh")))?),
+                    focus: pane.focus,
+                })
+            }
         },
         Panes::Split(split) => Panes::Split(Split {
             direction: split.direction,
             panes: split
                 .panes
                 .iter()
-                .map(via_shell)
+                .map(|pane| wrap(pane, dir, count))
                 .collect::<Result<_, _>>()?,
         }),
     })
@@ -92,21 +96,23 @@ mod tests {
 
     #[test]
     fn leaves_plain_shell_panes_alone() {
+        let dir = tempfile::tempdir().unwrap();
         let pane = Panes::Pane(Pane {
             focus: true,
             ..Pane::default()
         });
-        assert_eq!(via_shell(&pane).unwrap(), pane);
+        assert_eq!(via_shell(&pane, dir.path()).unwrap(), pane);
     }
 
     #[test]
     fn defers_the_command_to_a_launcher_script() {
+        let dir = tempfile::tempdir().unwrap();
         let pane = Panes::Pane(Pane {
             command: Some("nvim -R file.txt".to_string()),
             focus: true,
         });
 
-        let wrapped = via_shell(&pane).unwrap();
+        let wrapped = via_shell(&pane, dir.path()).unwrap();
 
         let Panes::Pane(ref inner) = wrapped else {
             panic!("expected a pane")
@@ -119,17 +125,21 @@ mod tests {
 
     #[test]
     fn starts_the_shell_interactively() {
-        assert!(script(&via_shell(&command_pane("htop")).unwrap()).contains("set -- -i"));
+        let dir = tempfile::tempdir().unwrap();
+        assert!(
+            script(&via_shell(&command_pane("htop"), dir.path()).unwrap()).contains("set -- -i")
+        );
     }
 
     #[test]
     fn recurses_into_splits() {
+        let dir = tempfile::tempdir().unwrap();
         let split = Panes::Split(Split {
             direction: SplitDirection::Row,
             panes: vec![command_pane("nvim"), Panes::Pane(Pane::default())],
         });
 
-        let wrapped = via_shell(&split).unwrap();
+        let wrapped = via_shell(&split, dir.path()).unwrap();
 
         let Panes::Split(split) = wrapped else {
             panic!("expected a split")
@@ -142,10 +152,28 @@ mod tests {
     }
 
     #[test]
-    fn writes_a_fresh_script_per_pane() {
-        let first = via_shell(&command_pane("nvim")).unwrap();
-        let second = via_shell(&command_pane("nvim")).unwrap();
+    fn each_pane_gets_its_own_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let split = Panes::Split(Split {
+            direction: SplitDirection::Row,
+            panes: vec![command_pane("nvim"), command_pane("htop")],
+        });
 
-        assert_ne!(first, second);
+        let Panes::Split(wrapped) = via_shell(&split, dir.path()).unwrap() else {
+            panic!("expected a split")
+        };
+
+        assert!(script(&wrapped.panes[0]).contains("exec nvim "));
+        assert!(script(&wrapped.panes[1]).contains("exec htop "));
+    }
+
+    #[test]
+    fn a_later_call_replaces_the_scripts_of_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+
+        via_shell(&command_pane("nvim"), dir.path()).unwrap();
+        via_shell(&command_pane("htop"), dir.path()).unwrap();
+
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }
