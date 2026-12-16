@@ -492,18 +492,6 @@ pub fn sweep_deleting(cfg: &Config) {
     }
 }
 
-/// Rename every archived context away, see `stage_removal`.
-pub fn stage_empty_archive(cfg: &Config) -> Result<Vec<PathBuf>> {
-    list_archived(cfg).iter().map(stage_removal).collect()
-}
-
-/// Permanently delete every archived context.
-pub fn empty_archive(cfg: &Config) -> Result<()> {
-    stage_empty_archive(cfg)?
-        .iter()
-        .try_for_each(|doomed| finish_removal(doomed))
-}
-
 /// Archived contexts at least `prune_after_days` old, as of `now`.
 pub fn prunable(cfg: &Config, now: SystemTime) -> Vec<Context> {
     let cutoff = std::time::Duration::from_secs(cfg.prune_after_days.saturating_mul(24 * 60 * 60));
@@ -513,20 +501,6 @@ pub fn prunable(cfg: &Config, now: SystemTime) -> Vec<Context> {
             archived_at(ctx).is_some_and(|at| now.duration_since(at).unwrap_or_default() >= cutoff)
         })
         .collect()
-}
-
-/// Rename every prunable archived context away, see `stage_removal`.
-pub fn stage_prune(cfg: &Config, now: SystemTime) -> Result<Vec<PathBuf>> {
-    prunable(cfg, now).iter().map(stage_removal).collect()
-}
-
-/// Permanently delete every prunable archived context; how many went.
-pub fn prune_archive(cfg: &Config, now: SystemTime) -> Result<usize> {
-    let doomed = stage_prune(cfg, now)?;
-    doomed
-        .iter()
-        .try_for_each(|doomed| finish_removal(doomed))?;
-    Ok(doomed.len())
 }
 
 #[cfg(test)]
@@ -970,40 +944,5 @@ mod tests {
         assert_eq!(list_contexts(&env.cfg), vec![]);
         finish_removal(&doomed).unwrap();
         assert!(!doomed.exists());
-    }
-
-    #[test]
-    fn empty_archive_deletes_all_archived_contexts() {
-        let (env, _origin) = registered();
-        archive_context(&create(&env, "origin", "one")).unwrap();
-        archive_context(&create(&env, "origin", "two")).unwrap();
-        let kept = create(&env, "origin", "live");
-
-        empty_archive(&env.cfg).unwrap();
-
-        assert_eq!(list_archived(&env.cfg), vec![]);
-        assert_eq!(list_contexts(&env.cfg), vec![kept]);
-    }
-
-    #[test]
-    fn prune_deletes_only_archives_past_the_cutoff() {
-        let (mut env, _origin) = registered();
-        env.cfg.prune_after_days = 30;
-        let day = std::time::Duration::from_secs(24 * 60 * 60);
-        let old = create(&env, "origin", "old");
-        archive_context(&old).unwrap();
-        let fresh = create(&env, "origin", "fresh");
-        archive_context(&fresh).unwrap();
-        let live = create(&env, "origin", "live");
-        backdate_archived(&old, 31 * day);
-        backdate_archived(&fresh, 29 * day);
-        let now = SystemTime::now();
-
-        assert_eq!(prunable(&env.cfg, now), vec![old.clone()]);
-        assert_eq!(prune_archive(&env.cfg, now).unwrap(), 1);
-
-        assert_eq!(list_archived(&env.cfg), vec![fresh]);
-        assert_eq!(list_contexts(&env.cfg), vec![live]);
-        assert!(!old.path.exists());
     }
 }
