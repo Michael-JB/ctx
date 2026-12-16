@@ -1,15 +1,14 @@
-use std::env;
 use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
 use crate::layout::{LayoutError, Node, coerce_string, default_layout, parse_layout, unknown_keys};
 use crate::multiplexers::MultiplexerKind;
-use crate::proc::{home, user_home};
+use crate::proc::{env_var, home, user_home};
 
 fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
-    match env::var(variable) {
-        Ok(value) if !value.is_empty() => PathBuf::from(value),
+    match env_var(variable) {
+        Some(value) if !value.is_empty() => PathBuf::from(value),
         _ => home().join(fallback),
     }
 }
@@ -19,7 +18,7 @@ fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
 pub const CONFIG_VARIABLE: &str = "CTX_CONFIG";
 
 pub fn config_path() -> PathBuf {
-    config_path_from(env::var_os(CONFIG_VARIABLE))
+    config_path_from(env_var(CONFIG_VARIABLE).map(Into::into))
 }
 
 fn config_path_from(named: Option<std::ffi::OsString>) -> PathBuf {
