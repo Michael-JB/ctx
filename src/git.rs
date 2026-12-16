@@ -240,6 +240,16 @@ pub fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, GitError> {
     run_command(command(args, cwd), args, false)
 }
 
+/// Whether git accepts `name` as a branch name.
+pub fn is_branch_name(name: &str) -> bool {
+    // cwd="/": the process's own cwd may have been deleted under it.
+    crate::proc::new_command("git")
+        .args(["check-ref-format", &format!("refs/heads/{name}")])
+        .current_dir("/")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
 /// Like `git`, but quiet: stderr is captured into the error rather than
 /// streamed, for callers that are UIs which must not be written over.
 pub fn git_quiet(args: &[&str], cwd: Option<&Path>) -> Result<String, GitError> {
