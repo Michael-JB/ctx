@@ -114,7 +114,7 @@ pub(crate) fn user_home(user: &str) -> Option<PathBuf> {
 
 /// $HOME, falling back to the pwd database like Python's Path.home().
 pub(crate) fn home() -> PathBuf {
-    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+    if let Some(home) = env_var("HOME").filter(|home| !home.is_empty()) {
         return PathBuf::from(home);
     }
     passwd_home(|| unsafe { libc::getpwuid(libc::getuid()) }).unwrap_or_else(|| PathBuf::from("/"))

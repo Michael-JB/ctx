@@ -18,7 +18,7 @@ fn config_file_from(config_dir: Option<&str>, home: &Path) -> PathBuf {
 }
 
 fn config_file() -> PathBuf {
-    let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
+    let config_dir = crate::proc::env_var("CLAUDE_CONFIG_DIR");
     config_file_from(config_dir.as_deref(), &crate::proc::home())
 }
 

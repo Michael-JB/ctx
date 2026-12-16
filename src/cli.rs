@@ -263,7 +263,11 @@ fn all_status_cells(cfg: &Config, rows: &[ListRow]) -> Vec<Vec<String>> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = rows
             .iter()
-            .map(|(ctx, checkout)| scope.spawn(move || status::status_cells(cfg, ctx, *checkout)))
+            .map(|(ctx, checkout)| {
+                scope.spawn(crate::proc::carry_env(move || {
+                    status::status_cells(cfg, ctx, *checkout)
+                }))
+            })
             .collect();
         handles
             .into_iter()
