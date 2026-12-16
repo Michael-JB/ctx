@@ -15,17 +15,17 @@ use crate::shellrun::quote;
 // Claude Code load the instruction files of additional directories too.
 const CLAUDE_ENV: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1";
 
-fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>, ctx: &Context) -> String {
+fn claude(args: Option<&str>, launch: Launch, ctx: &Context) -> String {
     let mut command = String::from("claude");
     if let Some(args) = args
         && !args.is_empty()
     {
         command = format!("{command} {args}");
     }
-    match values {
-        // A recreated session resumes the directory's conversation.
-        None => command.push_str(" --continue"),
-        Some(values) => {
+    match launch {
+        // The directory's last conversation.
+        Launch::Resume => command.push_str(" --continue"),
+        Launch::Fresh(values) => {
             if let Some(prompt) = values.get("prompt") {
                 command = format!("{command} {}", quote(prompt));
             }
@@ -49,6 +49,17 @@ fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>, ctx: &Co
             "ctx builtin claude trust; {CLAUDE_ENV} CLAUDE_ENV_FILE={env_file} exec {command}"
         ))
     )
+}
+
+/// How the builtin panes of a new session start.
+#[derive(Debug, Clone, Copy)]
+pub enum Launch<'a> {
+    /// The context is new. The values are the user's key=value data for
+    /// the builtins.
+    Fresh(&'a HashMap<String, String>),
+    /// The context had a session before. Builtins continue where they
+    /// stopped.
+    Resume,
 }
 
 pub const PANE_BUILTINS: &[&str] = &["claude"];
@@ -83,17 +94,9 @@ pub fn builtin_keys(name: &str) -> &'static [&'static str] {
 }
 
 /// The command a builtin pane runs in the session of `ctx`.
-///
-/// `values` carries creation-time key=value data; None means the session
-/// is being recreated for an existing context.
-pub fn builtin_command(
-    name: &str,
-    args: Option<&str>,
-    values: Option<&HashMap<String, String>>,
-    ctx: &Context,
-) -> String {
+pub fn builtin_command(name: &str, args: Option<&str>, launch: Launch, ctx: &Context) -> String {
     match name {
-        "claude" => claude(args, values, ctx),
+        "claude" => claude(args, launch, ctx),
         _ => unreachable!("unknown builtin '{name}' survived layout parsing"),
     }
 }

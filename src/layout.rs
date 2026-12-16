@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use toml::{Table, Value};
 
-use crate::builtins;
+use crate::builtins::{self, Launch};
 use crate::contexts::Context;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -208,19 +208,12 @@ pub fn builtins_used(node: &Node) -> HashSet<&str> {
 
 /// Replace builtin and repo-scoped panes with plain command panes for
 /// the session of `ctx`.
-///
-/// `values` carries creation-time key=value data for the builtins; None
-/// means the session is being recreated for an existing context.
-pub fn resolve_layout(
-    node: &Node,
-    values: Option<&HashMap<String, String>>,
-    ctx: &Context,
-) -> Node {
+pub fn resolve_layout(node: &Node, launch: Launch, ctx: &Context) -> Node {
     match node {
         Node::Pane(pane) => {
             let command = match (&pane.builtin, &pane.command) {
                 (Some(builtin), _) => {
-                    builtins::builtin_command(builtin, pane.args.as_deref(), values, ctx)
+                    builtins::builtin_command(builtin, pane.args.as_deref(), launch, ctx)
                 }
                 // The pane runs the picker, and the picker runs the command.
                 (None, Some(command)) if pane.repo_scoped => {
@@ -239,7 +232,7 @@ pub fn resolve_layout(
             panes: split
                 .panes
                 .iter()
-                .map(|pane| resolve_layout(pane, values, ctx))
+                .map(|pane| resolve_layout(pane, launch, ctx))
                 .collect(),
         }),
     }
@@ -247,6 +240,8 @@ pub fn resolve_layout(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn parse(text: &str) -> Result<Node, LayoutError> {
@@ -450,7 +445,7 @@ mod tests {
     fn resolve_claude_passes_the_prompt_as_one_word() {
         let node = resolve_layout(
             &builtin_pane("claude", None, true),
-            Some(&values(&[("prompt", "explore the bug")])),
+            Launch::Fresh(&values(&[("prompt", "explore the bug")])),
             &ctx(&[]),
         );
 
@@ -465,7 +460,7 @@ mod tests {
     fn resolve_claude_without_a_prompt() {
         let node = resolve_layout(
             &builtin_pane("claude", None, false),
-            Some(&values(&[])),
+            Launch::Fresh(&values(&[])),
             &ctx(&[]),
         );
 
@@ -476,7 +471,7 @@ mod tests {
     fn resolve_claude_keeps_extra_args() {
         let node = resolve_layout(
             &builtin_pane("claude", Some("--model opus"), false),
-            Some(&values(&[])),
+            Launch::Fresh(&values(&[])),
             &ctx(&[]),
         );
 
@@ -485,7 +480,11 @@ mod tests {
 
     #[test]
     fn resolve_claude_on_a_recreated_session_resumes() {
-        let node = resolve_layout(&builtin_pane("claude", None, false), None, &ctx(&[]));
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Launch::Resume,
+            &ctx(&[]),
+        );
 
         assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --continue'")));
     }
@@ -494,7 +493,7 @@ mod tests {
     fn resolve_claude_on_a_recreated_session_keeps_extra_args() {
         let node = resolve_layout(
             &builtin_pane("claude", Some("--model opus"), false),
-            None,
+            Launch::Resume,
             &ctx(&[]),
         );
 
@@ -508,7 +507,7 @@ mod tests {
     fn resolve_claude_hands_over_every_checkout_after_the_prompt() {
         let node = resolve_layout(
             &builtin_pane("claude", None, false),
-            Some(&values(&[("prompt", "go")])),
+            Launch::Fresh(&values(&[("prompt", "go")])),
             &ctx(&["api", "web"]),
         );
 
@@ -522,7 +521,11 @@ mod tests {
 
     #[test]
     fn resolve_claude_on_a_recreated_session_hands_over_every_checkout() {
-        let node = resolve_layout(&builtin_pane("claude", None, false), None, &ctx(&["api"]));
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Launch::Resume,
+            &ctx(&["api"]),
+        );
 
         assert_eq!(
             node,
@@ -565,7 +568,7 @@ mod tests {
             ..Pane::default()
         });
 
-        let resolved = resolve_layout(&node, None, &ctx(&["api"]));
+        let resolved = resolve_layout(&node, Launch::Resume, &ctx(&["api"]));
 
         assert_eq!(
             resolved,
@@ -594,7 +597,7 @@ mod tests {
             panes: vec![pane("nvim"), builtin_pane("claude", None, false)],
         });
 
-        let resolved = resolve_layout(&node, Some(&values(&[("prompt", "x")])), &ctx(&[]));
+        let resolved = resolve_layout(&node, Launch::Fresh(&values(&[("prompt", "x")])), &ctx(&[]));
 
         assert_eq!(
             resolved,

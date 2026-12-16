@@ -233,9 +233,9 @@ fn create_and_open(
     let ctx = lifecycle.create(specs, &name, &lifecycle::Refreshes::new())?;
     writeln!(io.out, "created {} at {}", ctx.name, ctx.path.display())?;
     if session.detach {
-        lifecycle.start(&ctx, Some(&values))?;
+        lifecycle.start(&ctx, lifecycle::Launch::Fresh(&values))?;
     } else {
-        lifecycle.open(&ctx, Some(&values))?;
+        lifecycle.open(&ctx, lifecycle::Launch::Fresh(&values))?;
     }
     Ok(())
 }
@@ -263,7 +263,7 @@ fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     if contexts::is_archived(&ctx) {
         writeln!(io.out, "unarchived {}", ctx.name)?;
     }
-    deps.lifecycle().open(&ctx, None)?;
+    deps.lifecycle().open(&ctx, lifecycle::Launch::Resume)?;
     Ok(())
 }
 
@@ -479,7 +479,7 @@ fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
     match app.run()? {
         Some(crate::tui::Request::Open { name }) => {
             let ctx = contexts::find_context(&deps.cfg, &name)?;
-            deps.lifecycle().open(&ctx, None)?;
+            deps.lifecycle().open(&ctx, lifecycle::Launch::Resume)?;
         }
         Some(crate::tui::Request::New { repos, name }) => {
             create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
