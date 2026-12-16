@@ -1,4 +1,5 @@
-//! What ctx does with a context and its session: create, add repos, open. The CLI and the TUI both drive ctx through this module,
+//! What ctx does with a context and its session: create, add repos, open,
+//! and find unsaved work. The CLI and the TUI both drive ctx through this module,
 //! and it reaches the multiplexer only through the `Multiplexer` trait.
 
 use std::collections::HashMap;
@@ -36,6 +37,44 @@ impl RepoSpec {
 
 /// Mirror refreshes that are already running, keyed by repo.
 pub type Refreshes = HashMap<String, repos::Refresh>;
+
+/// Work in a checkout that exists nowhere else. Deleting the context
+/// loses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsaved {
+    Uncommitted { repo: String },
+    Unpushed { repo: String, commits: usize },
+}
+
+impl std::fmt::Display for Unsaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unsaved::Uncommitted { repo } => write!(f, "uncommitted changes in {repo}"),
+            Unsaved::Unpushed { repo, commits } => {
+                write!(f, "{commits} unpushed commit(s) in {repo}")
+            }
+        }
+    }
+}
+
+/// The unsaved work in every checkout of the context.
+pub fn unsaved_work(ctx: &Context) -> Result<Vec<Unsaved>> {
+    let mut unsaved = Vec::new();
+    for checkout in &ctx.checkouts {
+        let repo = &checkout.repo;
+        if checkout::is_dirty(&checkout.path)? {
+            unsaved.push(Unsaved::Uncommitted { repo: repo.clone() });
+        }
+        let commits = checkout::unpushed_commits(&checkout.path)?.len();
+        if commits > 0 {
+            unsaved.push(Unsaved::Unpushed {
+                repo: repo.clone(),
+                commits,
+            });
+        }
+    }
+    Ok(unsaved)
+}
 
 pub struct Lifecycle<'a> {
     cfg: &'a Config,
@@ -777,5 +816,30 @@ mod tests {
         assert!(unarchived);
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
         assert_eq!(mux.calls(), [Call::Open("feat".to_string())]);
+    }
+
+    #[test]
+    fn unsaved_work_lists_uncommitted_changes_and_unpushed_commits() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "feat");
+        assert_eq!(unsaved_work(&ctx).unwrap(), []);
+        commit_file(co(&ctx), "new.txt", "x\n");
+        std::fs::write(co(&ctx).join("README.md"), "changed\n").unwrap();
+
+        let unsaved = unsaved_work(&ctx).unwrap();
+
+        assert_eq!(
+            unsaved,
+            [
+                Unsaved::Uncommitted {
+                    repo: "origin".to_string()
+                },
+                Unsaved::Unpushed {
+                    repo: "origin".to_string(),
+                    commits: 1
+                },
+            ]
+        );
+        assert_eq!(unsaved[1].to_string(), "1 unpushed commit(s) in origin");
     }
 }
