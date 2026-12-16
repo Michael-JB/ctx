@@ -6,30 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use crate::config::{Config, StatusColumn};
 use crate::contexts::{self, Checkout, Context};
-use crate::errors::{Result, msg};
+use crate::forge;
 use crate::proc::{carry_env, new_command};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
-
-const GITHUB_QUERY: &str = "
-query($owner: String!, $repo: String!, $branch: String!) {
-  repository(owner: $owner, name: $repo) {
-    pullRequests(headRefName: $branch, first: 1, orderBy: {field: CREATED_AT, direction: DESC}) {
-      nodes {
-        state
-        isDraft
-        mergeable
-        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
-      }
-    }
-  }
-}
-";
-const GITHUB_JQ: &str = ".data.repository.pullRequests.nodes[0]\
- | if . == null then empty else\
- [.state, (.isDraft | tostring), .mergeable,\
- (.commits.nodes[0].commit.statusCheckRollup.state // \"NONE\")]\
- | join(\" \") end";
 
 /// One checkout of a context. Checkout-scoped providers report on this.
 #[derive(Clone, Copy)]
@@ -150,78 +130,12 @@ fn elapsed(seconds: f64) -> String {
     }
 }
 
-/// The (owner, repo) of a git remote URL, tolerating ssh/https/scp forms.
-pub fn github_repo(url: &str) -> Result<(String, String)> {
-    let trimmed = url.strip_suffix(".git").unwrap_or(url).replace(':', "/");
-    let mut parts = trimmed.rsplitn(3, '/');
-    let repo = parts.next().unwrap_or_default();
-    let owner = parts.next().unwrap_or_default();
-    if parts.next().is_none() || owner.is_empty() || repo.is_empty() {
-        return msg(format!("cannot parse owner/repo from remote URL '{url}'"));
-    }
-    Ok((owner.to_string(), repo.to_string()))
-}
-
-/// A GraphQL query via gh for the checkout's branch, lowercased.
-///
-/// No `gh`, a non-GitHub remote, or an empty jq result all read as no status.
-fn github_query(target: Target, query: &str, jq: &str) -> Option<String> {
-    let origin = run_argv(&["git", "remote", "get-url", "origin"], target)?;
+/// The `github` built-in: the latest PR of the checkout's branch as one
+/// word. No PR reads as no status.
+pub fn pr_status(target: Target) -> Option<String> {
+    let remote = run_argv(&["git", "remote", "get-url", "origin"], target)?;
     let branch = run_argv(&["git", "branch", "--show-current"], target)?;
-    let (owner, repo) = github_repo(&origin).ok()?;
-    let state = run_argv(
-        &[
-            "gh",
-            "api",
-            "graphql",
-            "-F",
-            &format!("owner={owner}"),
-            "-F",
-            &format!("repo={repo}"),
-            "-F",
-            &format!("branch={branch}"),
-            "-f",
-            &format!("query={query}"),
-            "--jq",
-            jq,
-        ],
-        target,
-    )?;
-    if state.is_empty() {
-        return None;
-    }
-    Some(state.to_lowercase())
-}
-
-/// The `github` built-in: the branch's latest PR collapsed into one cell.
-///
-/// Shows the most urgent fact about the PR: merged / closed / conflicts /
-/// failing / draft / pending / ready. No PR reads as no status.
-pub fn github_status(target: Target) -> Option<String> {
-    let raw = github_query(target, GITHUB_QUERY, GITHUB_JQ)?;
-    github_state(&raw)
-}
-
-/// Collapse '<state> <draft> <mergeable> <ci>' into the most urgent fact.
-fn github_state(raw: &str) -> Option<String> {
-    let parts: Vec<&str> = raw.split_whitespace().collect();
-    let [state, draft, mergeable, ci] = parts.as_slice() else {
-        return None;
-    };
-    let fact = if *state == "merged" || *state == "closed" {
-        state
-    } else if *mergeable == "conflicting" {
-        "conflicts"
-    } else if *ci == "failure" || *ci == "error" {
-        "failing"
-    } else if *draft == "true" {
-        "draft"
-    } else if *ci == "pending" || *ci == "expected" {
-        "pending"
-    } else {
-        "ready"
-    };
-    Some(fact.to_string())
+    forge::pr_status(&remote, &branch, |argv| run_argv(argv, target))
 }
 
 // Compact display forms per built-in; colour still keys on the status word.
@@ -346,7 +260,7 @@ pub fn column_status(
     }
     // parse_status guarantees command xor builtin.
     match column.builtin.as_deref().expect("column has a builtin") {
-        "github" => github_status(target),
+        "github" => pr_status(target),
         other => unreachable!("unknown status builtin '{other}' survived config parsing"),
     }
 }
@@ -482,29 +396,11 @@ mod tests {
     }
 
     #[test]
-    fn github_state_collapses_to_the_most_urgent_fact() {
-        for (raw, state) in [
-            ("merged false mergeable none", Some("merged")),
-            ("closed false conflicting failure", Some("closed")),
-            ("open false conflicting success", Some("conflicts")),
-            ("open true mergeable failure", Some("failing")),
-            ("open false mergeable error", Some("failing")),
-            ("open true mergeable success", Some("draft")),
-            ("open false mergeable pending", Some("pending")),
-            ("open false unknown success", Some("ready")),
-            ("open false mergeable none", Some("ready")),
-            ("garbage", None),
-        ] {
-            assert_eq!(github_state(raw).as_deref(), state, "raw: {raw}");
-        }
-    }
-
-    #[test]
     fn github_status_combines_the_query_fields() {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
 
-        assert_eq!(github_status(target(&ctx)).as_deref(), Some("failing"));
+        assert_eq!(pr_status(target(&ctx)).as_deref(), Some("failing"));
     }
 
     #[test]
@@ -512,7 +408,7 @@ mod tests {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "exit 0");
 
-        assert_eq!(github_status(target(&ctx)), None);
+        assert_eq!(pr_status(target(&ctx)), None);
     }
 
     #[test]
@@ -696,28 +592,6 @@ mod tests {
     }
 
     #[test]
-    fn github_repo_parses_remote_url_forms() {
-        for url in [
-            "git@github.com:jane/tool.git",
-            "https://github.com/jane/tool.git",
-            "https://github.com/jane/tool",
-            "ssh://git@github.com/jane/tool.git",
-        ] {
-            assert_eq!(
-                github_repo(url).unwrap(),
-                ("jane".to_string(), "tool".to_string())
-            );
-        }
-    }
-
-    #[test]
-    fn github_repo_rejects_unparseable_urls() {
-        let err = github_repo("nonsense").expect_err("must reject");
-
-        assert!(err.to_string().contains("cannot parse"));
-    }
-
-    #[test]
     fn github_builtin_defaults_to_a_coarse_interval() {
         assert_eq!(
             refresh_interval(&column("pr", None, Some("github"), None)),
@@ -754,7 +628,7 @@ mod tests {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "exit 1");
 
-        assert_eq!(github_status(target(&ctx)), None);
+        assert_eq!(pr_status(target(&ctx)), None);
     }
 
     #[test]
