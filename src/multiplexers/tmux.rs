@@ -275,7 +275,7 @@ mod tests {
         let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
         let layout = Panes::Pane(Pane {
-            command: Some("claude hi".to_string()),
+            command: Some("htop -d 5".to_string()),
             ..Pane::default()
         });
 
@@ -289,7 +289,7 @@ mod tests {
         let launcher = shlex::split(new_sessions[0].last().unwrap()).unwrap();
         assert_eq!(launcher[0], "sh");
         let script = std::fs::read_to_string(&launcher[1]).unwrap();
-        assert!(script.contains("exec claude hi <&9 9<&-"));
+        assert!(script.contains("exec htop -d 5 <&9 9<&-"));
     }
 
     #[test]
@@ -353,7 +353,7 @@ mod tests {
         );
         let _guard = fake_cli(env.root(), "tmux", &script);
         let layout = Panes::Pane(Pane {
-            command: Some(format!("claude {}", "x".repeat(20_000))),
+            command: Some(format!("echo {}", "x".repeat(20_000))),
             ..Pane::default()
         });
 

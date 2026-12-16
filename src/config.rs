@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn status_columns_override() {
         let cfg = load(
-            "[[status]]\nname = \"claude\"\nbuiltin = \"agent\"\n\n\
+            "[[status]]\nname = \"tool\"\nbuiltin = \"agent\"\n\n\
              [[status]]\nname = \"ci\"\ncommand = \"my-ci-status\"",
         )
         .unwrap();
@@ -509,7 +509,7 @@ mod tests {
         assert_eq!(
             cfg.status,
             vec![
-                column("claude", None, Some("agent"), None),
+                column("tool", None, Some("agent"), None),
                 column("ci", Some("my-ci-status"), None, None),
             ]
         );
