@@ -26,6 +26,14 @@ pub struct Context {
     pub checkouts: Vec<Checkout>,
 }
 
+impl Checkout {
+    /// The variables set for a command that ctx runs in this checkout, which
+    /// is in the context named `context`.
+    pub fn env<'a>(&'a self, context: &'a str) -> [(&'static str, &'a str); 2] {
+        [("CTX_NAME", context), ("CTX_REPO", &self.repo)]
+    }
+}
+
 impl Context {
     /// The name of the context's directory. It is the name the context was
     /// created with, and a rename does not change it.

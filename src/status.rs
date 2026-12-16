@@ -27,8 +27,7 @@ pub fn command_status(target: Target, command: &str) -> Option<String> {
     let mut cmd = new_command("sh");
     cmd.args(["-c", command])
         .current_dir(&target.checkout.path)
-        .env("CTX_NAME", &target.ctx.name)
-        .env("CTX_REPO", &target.checkout.repo);
+        .envs(target.checkout.env(&target.ctx.name));
     first_line(cmd, TIMEOUT)
 }
 

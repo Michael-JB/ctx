@@ -176,8 +176,7 @@ fn run_in(context: &str, checkout: &Checkout, command: &[String]) -> std::io::Re
     crate::proc::new_command(&command[0])
         .args(&command[1..])
         .current_dir(&checkout.path)
-        .env("CTX_NAME", context)
-        .env("CTX_REPO", &checkout.repo)
+        .envs(checkout.env(context))
         .status()?;
     Ok(())
 }
