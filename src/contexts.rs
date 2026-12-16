@@ -534,15 +534,8 @@ mod tests {
     use super::*;
     use crate::checkout;
     use crate::config::fixtures::{TestEnv, test_env};
-    use crate::git::fixtures::{commit_file, git, origin_repo};
-    use crate::repos;
-
-    fn registered() -> (TestEnv, PathBuf) {
-        let env = test_env();
-        let origin = origin_repo(env.root());
-        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        (env, origin)
-    }
+    use crate::git::fixtures::{commit_file, git};
+    use crate::repos::fixtures::registered;
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
         crate::lifecycle::fixtures::create_context(&env.cfg, repo, name, None).unwrap()

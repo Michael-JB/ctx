@@ -213,6 +213,7 @@ mod tests {
     use std::time::SystemTime;
 
     use super::*;
+    use crate::config::fixtures::column;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::{commit_file, origin_repo};
     use crate::proc::fake_cli;
@@ -233,24 +234,6 @@ mod tests {
         Target {
             ctx,
             checkout: &ctx.checkouts[0],
-        }
-    }
-
-    fn column(
-        name: &str,
-        command: Option<&str>,
-        builtin: Option<&str>,
-        interval: Option<f64>,
-    ) -> StatusColumn {
-        let source = match (command, builtin) {
-            (Some(command), None) => StatusSource::Command(command.to_string()),
-            (None, Some(builtin)) => StatusSource::Builtin(StatusBuiltin::parse(builtin).unwrap()),
-            _ => panic!("a column has a command or a builtin"),
-        };
-        StatusColumn {
-            name: name.to_string(),
-            source,
-            interval,
         }
     }
 

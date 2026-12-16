@@ -688,6 +688,18 @@ pub fn main() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn registered() -> (TestEnv, Deps, FakeMux) {
+        let (env, _origin) = crate::repos::fixtures::registered();
+        let (deps, mux) = deps_for(&env);
+        (env, deps, mux)
+    }
+
+    fn two_repos() -> (TestEnv, Deps, FakeMux) {
+        let env = crate::repos::fixtures::two_repos();
+        let (deps, mux) = deps_for(&env);
+        (env, deps, mux)
+    }
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::contexts::Context;
     use crate::git::fixtures::{commit_file, https_git, make_origin, origin_repo};
@@ -737,14 +749,6 @@ mod tests {
             },
             mux,
         )
-    }
-
-    fn registered() -> (TestEnv, Deps, FakeMux) {
-        let env = test_env();
-        let origin = origin_repo(env.root());
-        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        let (deps, mux) = deps_for(&env);
-        (env, deps, mux)
     }
 
     fn create(deps: &Deps, name: &str) -> Context {
@@ -822,15 +826,6 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created feat"));
-    }
-
-    fn two_repos() -> (TestEnv, Deps, FakeMux) {
-        let (env, deps, mux) = registered();
-        let tool = make_origin(env.root(), "tool", false);
-        crate::git::fixtures::git(&["branch", "release"], &tool);
-        commit_file(&tool, "on-main.txt", "x\n");
-        repos::add_repo(&deps.cfg, &tool.to_string_lossy(), None).unwrap();
-        (env, deps, mux)
     }
 
     #[test]

@@ -242,9 +242,9 @@ pub fn resolve_layout(node: &Node, launch: Launch, place: &Place) -> Panes {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::path::PathBuf;
 
     use super::*;
+    use crate::builtins::fake::place;
 
     fn parse(text: &str) -> Result<Node, LayoutError> {
         let table: Table = toml::from_str(text).expect("valid TOML");
@@ -443,16 +443,6 @@ mod tests {
         });
 
         assert_eq!(builtins_used(&node), [builtins::find("echo").unwrap()]);
-    }
-
-    /// A context directory with one checkout per repo.
-    fn place(repos: &[&str]) -> Place {
-        let dir = PathBuf::from("/w/feat");
-        Place {
-            checkouts: repos.iter().map(|repo| dir.join(repo)).collect(),
-            env_file: dir.join(".ctx/env.sh"),
-            dir,
-        }
     }
 
     fn ran(command: &str) -> Panes {

@@ -1902,6 +1902,7 @@ mod tests {
     use crate::git::fixtures::{commit_file, https_git, make_origin, origin_repo};
     use crate::multiplexers::fake::{Call, FakeMux};
     use crate::proc::fake_cli;
+    use crate::repos::fixtures::registered;
 
     /// A multiplexer with a session for every live context, running inside
     /// the session of `current`.
@@ -1916,13 +1917,6 @@ mod tests {
             state.current = current.map(str::to_string);
         }
         mux
-    }
-
-    fn registered() -> (TestEnv, std::path::PathBuf) {
-        let env = test_env();
-        let origin = origin_repo(env.root());
-        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        (env, origin)
     }
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
