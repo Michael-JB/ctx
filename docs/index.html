@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ctx: repo-scoped work contexts</title>
-  <meta name="description" content="ctx is a TUI and CLI for managing repo-scoped work contexts: each context is a fresh full checkout on its own branch, wrapped in a terminal multiplexer session with your panes already laid out.">
+  <title>ctx: work contexts</title>
+  <meta name="description" content="ctx is a TUI and CLI for managing work contexts: each context holds a fresh full checkout of zero or more repos, all on a branch named after the context, wrapped in a terminal multiplexer session with your panes already laid out.">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%23161b22'/%3E%3Ctext x='8' y='12' font-family='monospace' font-size='10' fill='%23ff966c' text-anchor='middle'%3E%E2%9D%AF%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -15,9 +15,9 @@
     <h1><span class="prompt">❯</span> ctx</h1>
     <p class="tagline">Frictionless context-switching, in the terminal setup you already have.</p>
     <p class="subtitle">
-      <code>ctx</code> is a TUI and CLI for managing repo-scoped work contexts:
-      each context is a fresh checkout on its own local branch, wrapped in
-      a terminal multiplexer session with your panes already laid out. Spin one
+      <code>ctx</code> is a TUI and CLI for managing work contexts: each
+      context holds a fresh checkout of zero or more repos, all on a local
+      branch named after the context, wrapped in a terminal multiplexer session with your panes already laid out. Spin one
       up per task, jump between them, archive them when you're done.
     </p>
     <div class="install">
@@ -62,9 +62,10 @@
     <div class="feature">
       <h2>Fresh checkouts, not worktrees</h2>
       <p>
-        Every context is a full clone on its own branch, based on the
-        up-to-date default branch. No shared state, no git commands failing
-        because you're in the wrong directory.
+        Every context holds a full clone of each of its repos, on its own
+        branch, based on the up-to-date default branch. Add more repos later
+        without restarting the session. No shared state, no git commands
+        failing because you're in the wrong directory.
       </p>
     </div>
     <div class="feature">

@@ -73,13 +73,11 @@ ctx list
 # Contexts branch off the up-to-date default branch. To base one on another branch:
 ctx new follow-up -r papaya-nvim@other-base
 
-# A context can span several repos: each is checked out side by side in the
-# context's directory, on a branch named after the context, with its own base:
+# A context can hold several repos:
 ctx new my-cool-feature -r papaya-nvim,dotfiles
 ctx new follow-up -r papaya-nvim@other-base -r dotfiles
 
-# Pull a further repo into a context you are already working in; its session
-# and everything running in it carry on:
+# Add a repo to an existing context. Its session keeps running:
 ctx add my-cool-feature dotfiles
 
 # Leave the name out to get a generated one (e.g. holy-tiger); the TUI's new-context
