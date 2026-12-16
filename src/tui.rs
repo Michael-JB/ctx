@@ -2795,8 +2795,10 @@ mod tests {
 
     use super::*;
     use crate::config::StatusColumn;
+    use crate::config::fixtures::{TestEnv, test_env};
+    use crate::git::fixtures::{commit_file, https_git, make_origin, origin_repo};
     use crate::multiplexers::fake::{Call, FakeMux};
-    use crate::testutil::{TestEnv, commit_file, test_env};
+    use crate::proc::fake_cli;
 
     /// A multiplexer with a session for every live context, running inside
     /// the session of `current`.
@@ -2815,7 +2817,7 @@ mod tests {
 
     fn registered() -> (TestEnv, std::path::PathBuf) {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         (env, origin)
     }
@@ -3160,7 +3162,7 @@ mod tests {
 
     fn two_registered() -> TestEnv {
         let (env, _origin) = registered();
-        let tool = env.make_origin("tool", false);
+        let tool = make_origin(env.root(), "tool", false);
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
         env
     }
@@ -3363,7 +3365,7 @@ mod tests {
     #[test]
     fn new_ticks_the_default_repos_whatever_the_panel() {
         let (env, _origin) = registered();
-        let other = env.make_origin("other", false);
+        let other = make_origin(env.root(), "other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "one");
         repos::set_default_repos(&env.cfg, &["other".to_string()]).unwrap();
@@ -3402,7 +3404,7 @@ mod tests {
     #[test]
     fn default_repo_sorts_first() {
         let (env, _origin) = registered();
-        let other = env.make_origin("aaa", false);
+        let other = make_origin(env.root(), "aaa", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         repos::set_default_repos(&env.cfg, &["origin".to_string()]).unwrap();
 
@@ -3419,7 +3421,7 @@ mod tests {
     fn repos_sort_by_their_latest_context_then_by_name() {
         let (env, _origin) = registered();
         for name in ["aaa", "idle", "zzz"] {
-            let other = env.make_origin(name, false);
+            let other = make_origin(env.root(), name, false);
             repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         }
         let old = create(&env, "aaa", "old");
@@ -3436,7 +3438,7 @@ mod tests {
     fn repos_count_archived_contexts_as_activity() {
         let (env, _origin) = registered();
         for name in ["aaa", "zzz"] {
-            let other = env.make_origin(name, false);
+            let other = make_origin(env.root(), name, false);
             repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         }
         let live = create(&env, "aaa", "live");
@@ -3465,10 +3467,14 @@ mod tests {
     fn o_without_an_origin_alerts_instead_of_asking_the_forge() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        crate::testutil::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
+        crate::git::fixtures::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
         lifecycle::create(&env.cfg, &[], "pad", &lifecycle::Refreshes::new()).unwrap();
         let log = env.root().join("gh-args");
-        let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
+        let _gh = fake_cli(
+            env.root(),
+            "gh",
+            &format!("echo \"$@\" > {}", log.display()),
+        );
         let mut app = app(&env.cfg, FakeMux::default());
 
         // The context without repos is the most recent, then the orphaned
@@ -3490,7 +3496,11 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         let log = env.root().join("gh-args");
-        let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
+        let _gh = fake_cli(
+            env.root(),
+            "gh",
+            &format!("echo \"$@\" > {}", log.display()),
+        );
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('o'));
@@ -3508,7 +3518,7 @@ mod tests {
 
     /// A context with two checkouts: "origin" and a second repo, "tool".
     fn two_repo_context(env: &TestEnv, name: &str) -> Context {
-        let tool = env.make_origin("tool", false);
+        let tool = make_origin(env.root(), "tool", false);
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
         let ctx = create(env, "origin", name);
         checkout::clone(&env.cfg, "tool", &ctx.path.join("tool"), name, None, None).unwrap();
@@ -3560,7 +3570,7 @@ mod tests {
     #[test]
     fn a_adds_ticked_repos_to_the_context_under_the_cursor() {
         let (env, _origin) = registered();
-        let tool = env.make_origin("tool", false);
+        let tool = make_origin(env.root(), "tool", false);
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
         create(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
@@ -3633,7 +3643,7 @@ mod tests {
         let (env, _origin) = registered();
         two_repo_context(&env, "one");
         let log = env.root().join("gh-cwd");
-        let _gh = env.fake_cli("gh", &format!("pwd >> {}", log.display()));
+        let _gh = fake_cli(env.root(), "gh", &format!("pwd >> {}", log.display()));
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('o'));
@@ -3672,7 +3682,7 @@ mod tests {
     fn o_uses_the_forge_from_the_remote() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        crate::testutil::git(
+        crate::git::fixtures::git(
             &[
                 "remote",
                 "set-url",
@@ -3682,7 +3692,11 @@ mod tests {
             &ctx.checkouts[0].path,
         );
         let log = env.root().join("glab-args");
-        let _glab = env.fake_cli("glab", &format!("echo \"$@\" > {}", log.display()));
+        let _glab = fake_cli(
+            env.root(),
+            "glab",
+            &format!("echo \"$@\" > {}", log.display()),
+        );
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('o'));
@@ -3800,8 +3814,8 @@ mod tests {
 
         let mirror = repos::repo_path(&env.cfg, "origin");
         assert_eq!(
-            crate::testutil::git(&["rev-parse", "main"], &mirror),
-            crate::testutil::git(&["rev-parse", "main"], &origin)
+            crate::git::fixtures::git(&["rev-parse", "main"], &mirror),
+            crate::git::fixtures::git(&["rev-parse", "main"], &origin)
         );
         let refresh = app
             .prefetch
@@ -4258,8 +4272,8 @@ mod tests {
     #[test]
     fn add_repo_asks_for_the_password_an_https_clone_needs() {
         let env = test_env();
-        let origin = env.origin();
-        let _git = env.https_git(&origin);
+        let origin = origin_repo(env.root());
+        let _git = https_git(env.root(), &origin);
         let mut app = app(&env.cfg, FakeMux::default());
 
         submit_add_repo(&mut app, "https://git@example.com/proj");
@@ -4278,8 +4292,8 @@ mod tests {
     #[test]
     fn add_repo_reports_an_https_url_without_a_user() {
         let env = test_env();
-        let origin = env.origin();
-        let _git = env.https_git(&origin);
+        let origin = origin_repo(env.root());
+        let _git = https_git(env.root(), &origin);
         let mut app = app(&env.cfg, FakeMux::default());
 
         submit_add_repo(&mut app, "https://example.com/proj");
@@ -4313,8 +4327,8 @@ mod tests {
     #[test]
     fn the_repos_panel_hides_passwords() {
         let env = test_env();
-        let origin = env.origin();
-        let _git = env.https_git(&origin);
+        let origin = origin_repo(env.root());
+        let _git = https_git(env.root(), &origin);
         let mut app = app(&env.cfg, FakeMux::default());
 
         submit_add_repo(&mut app, "https://git:s3cret@example.com/proj");
@@ -4468,7 +4482,7 @@ mod tests {
     #[test]
     fn filter_matches_the_repo_too() {
         let (env, _origin) = registered();
-        let other = env.make_origin("other", false);
+        let other = make_origin(env.root(), "other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "alpha");
         create(&env, "other", "beta");
@@ -4488,7 +4502,7 @@ mod tests {
     #[test]
     fn filter_is_panel_scoped() {
         let (env, _origin) = registered();
-        let other = env.make_origin("other", false);
+        let other = make_origin(env.root(), "other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "alpha");
         let mut app = app(&env.cfg, FakeMux::default());

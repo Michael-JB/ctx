@@ -698,9 +698,10 @@ pub fn main() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::fixtures::{TestEnv, test_env};
     use crate::contexts::Context;
+    use crate::git::fixtures::{commit_file, https_git, make_origin, origin_repo};
     use crate::multiplexers::fake::FakeMux;
-    use crate::testutil::{TestEnv, commit_file, test_env};
 
     struct Run {
         code: i32,
@@ -750,7 +751,7 @@ mod tests {
 
     fn registered() -> (TestEnv, Deps, FakeMux) {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         let (deps, mux) = deps_for(&env);
         (env, deps, mux)
@@ -835,8 +836,8 @@ mod tests {
 
     fn two_repos() -> (TestEnv, Deps, FakeMux) {
         let (env, deps, mux) = registered();
-        let tool = env.make_origin("tool", false);
-        crate::testutil::git(&["branch", "release"], &tool);
+        let tool = make_origin(env.root(), "tool", false);
+        crate::git::fixtures::git(&["branch", "release"], &tool);
         commit_file(&tool, "on-main.txt", "x\n");
         repos::add_repo(&deps.cfg, &tool.to_string_lossy(), None).unwrap();
         (env, deps, mux)
@@ -1201,7 +1202,7 @@ mod tests {
     #[test]
     fn list_gives_each_checkout_a_line() {
         let (env, deps, _mux) = registered();
-        let tool = env.make_origin("tool", false);
+        let tool = make_origin(env.root(), "tool", false);
         repos::add_repo(&deps.cfg, &tool.to_string_lossy(), None).unwrap();
         let ctx = create(&deps, "feat");
         crate::checkout::clone(
@@ -1626,7 +1627,7 @@ mod tests {
     #[test]
     fn repo_add_registers() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         let (deps, _mux) = deps_for(&env);
 
         let run = invoke(&["repo", "add", &origin.to_string_lossy()], &deps);
@@ -1638,8 +1639,8 @@ mod tests {
     #[test]
     fn repo_add_asks_for_credentials_an_https_clone_needs() {
         let env = test_env();
-        let origin = env.origin();
-        let _git = env.https_git(&origin);
+        let origin = origin_repo(env.root());
+        let _git = https_git(env.root(), &origin);
         let askpass = env.root().join("askpass");
         std::fs::write(&askpass, "#!/bin/sh\necho s3cret\n").unwrap();
         std::fs::set_permissions(
@@ -1660,8 +1661,8 @@ mod tests {
     #[test]
     fn repo_add_reports_a_clone_that_stays_unauthenticated() {
         let env = test_env();
-        let origin = env.origin();
-        let _git = env.https_git(&origin);
+        let origin = origin_repo(env.root());
+        let _git = https_git(env.root(), &origin);
         let _prompt = crate::proc::push_env("GIT_TERMINAL_PROMPT", "0");
         let _askpass = crate::proc::push_env("GIT_ASKPASS", "");
         let (deps, _mux) = deps_for(&env);
@@ -1676,8 +1677,8 @@ mod tests {
     #[test]
     fn repo_list_hides_passwords() {
         let env = test_env();
-        let origin = env.origin();
-        let _git = env.https_git(&origin);
+        let origin = origin_repo(env.root());
+        let _git = https_git(env.root(), &origin);
         let (deps, _mux) = deps_for(&env);
         invoke(
             &["repo", "add", "https://git:s3cret@example.com/proj"],
@@ -1692,7 +1693,7 @@ mod tests {
     #[test]
     fn repo_list_shows_name_and_url() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         let (deps, _mux) = deps_for(&env);
 

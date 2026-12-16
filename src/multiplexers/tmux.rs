@@ -223,8 +223,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::config::fixtures::test_env;
+    use crate::proc::fake_cli;
     use crate::proc::push_env;
-    use crate::testutil::test_env;
 
     fn ctx(repo: &str, name: &str) -> Context {
         Context {
@@ -239,13 +240,16 @@ mod tests {
 
     /// A tmux stub that logs every invocation (unit-separated args, one call
     /// per line) and answers -P queries with a fresh pane id.
-    fn stub_tmux(env: &crate::testutil::TestEnv, extra: &str) -> (PathBuf, crate::proc::EnvGuard) {
+    fn stub_tmux(
+        env: &crate::config::fixtures::TestEnv,
+        extra: &str,
+    ) -> (PathBuf, crate::proc::EnvGuard) {
         let log = env.root().join("tmux.log");
         let script = format!(
             "{{ printf '%s\\037' \"$@\"; printf '\\n'; }} >> {log}\n{extra}\necho \"%$(grep -c '' {log})\"",
             log = log.display()
         );
-        let guard = env.fake_cli("tmux", &script);
+        let guard = fake_cli(env.root(), "tmux", &script);
         (log, guard)
     }
 
@@ -286,7 +290,7 @@ mod tests {
     #[test]
     fn is_current_compares_the_attached_session() {
         let env = test_env();
-        let _guard = env.fake_cli("tmux", "echo 'ctx--a'");
+        let _guard = fake_cli(env.root(), "tmux", "echo 'ctx--a'");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
         let mux = TmuxMultiplexer::new(Node::Pane(Pane::default()));
 
@@ -379,7 +383,7 @@ mod tests {
              exit 0",
             log = log.display()
         );
-        let _guard = env.fake_cli("tmux", &script);
+        let _guard = fake_cli(env.root(), "tmux", &script);
         let layout = Node::Pane(Pane {
             command: Some(format!("claude {}", "x".repeat(20_000))),
             ..Pane::default()

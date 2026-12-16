@@ -246,12 +246,106 @@ pub fn git_quiet(args: &[&str], cwd: Option<&Path>) -> Result<String, GitError> 
     run_command(command(args, cwd), args, true)
 }
 
+/// Repos for tests.
+#[cfg(test)]
+pub mod fixtures {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::{Mutex, OnceLock};
+
+    use super::git_quiet;
+    use crate::proc::{EnvGuard, fake_cli};
+
+    /// Run git, panicking on failure.
+    pub fn git(args: &[&str], cwd: &Path) -> String {
+        git_quiet(args, Some(cwd)).expect("fixture git call succeeds")
+    }
+
+    pub fn commit_file(repo: &Path, name: &str, content: &str) {
+        std::fs::write(repo.join(name), content).unwrap();
+        git(&["add", name], repo);
+        git(&["commit", "-m", &format!("add {name}")], repo);
+    }
+
+    /// A local repo `<root>/<name>` standing in for a remote origin.
+    pub fn make_origin(root: &Path, name: &str, empty: bool) -> PathBuf {
+        let path = root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        git(&["init"], &path);
+        if !empty {
+            commit_file(&path, "README.md", "hello\n");
+        }
+        path
+    }
+
+    /// `make_origin` with the name "origin" and one commit.
+    pub fn origin_repo(root: &Path) -> PathBuf {
+        make_origin(root, "origin", false)
+    }
+
+    /// A git whose https clones demand a password (git's terminal-prompt
+    /// failure), then clone `origin` in the URL's place once one is given.
+    /// Everything else runs the real git. The stub is stored under `root`.
+    pub fn https_git(root: &Path, origin: &Path) -> EnvGuard {
+        let real = String::from_utf8(
+            Command::new("sh")
+                .args(["-c", "command -v git"])
+                .output()
+                .expect("locate git")
+                .stdout,
+        )
+        .unwrap();
+        let script = format!(
+            r#"n=$#; i=0
+while [ $i -lt $n ]; do
+    a=$1; shift; i=$((i+1))
+    case "$a" in
+        https://*:*@*) a="{origin}" ;;
+        https://*) echo "fatal: could not read Password for '$a': terminal prompts disabled" >&2; exit 128 ;;
+    esac
+    set -- "$@" "$a"
+done
+exec {real} "$@""#,
+            origin = origin.display(),
+            real = real.trim(),
+        );
+        fake_cli(root, "git", &script)
+    }
+
+    /// Whether git-lfs is installed; tests that need it return early otherwise.
+    pub fn lfs_available() -> bool {
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        *AVAILABLE.get_or_init(|| {
+            git_quiet(&["lfs", "version"], None).is_ok() || {
+                eprintln!("git-lfs not installed; skipping");
+                false
+            }
+        })
+    }
+
+    /// Commit a file tracked by git-lfs, installing its filters in the isolated config.
+    pub fn commit_lfs_file(repo: &Path, name: &str, content: &str) {
+        // `git lfs install` rewrites the shared isolated config; serialize against
+        // parallel tests racing its lockfile.
+        static INSTALL: Mutex<()> = Mutex::new(());
+        {
+            let _lock = INSTALL.lock().unwrap();
+            git(&["lfs", "install"], repo);
+        }
+        git(&["lfs", "track", name], repo);
+        std::fs::write(repo.join(name), content).unwrap();
+        git(&["add", ".gitattributes", name], repo);
+        git(&["commit", "-m", &format!("add {name}")], repo);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
 
+    use super::fixtures::{git as fixture_git, origin_repo};
     use super::*;
-    use crate::testutil::{git as fixture_git, test_env};
+    use crate::config::fixtures::test_env;
 
     fn env_of(cmd: &Command, key: &str) -> Option<String> {
         cmd.get_envs()
@@ -325,7 +419,7 @@ mod tests {
     fn the_stall_config_reaches_git() {
         // Unmocked: proves the -c options sit where git accepts them.
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         assert_eq!(
             git(&["config", "--get", "http.lowSpeedLimit"], Some(&origin)).unwrap(),
@@ -336,7 +430,7 @@ mod tests {
     #[test]
     fn git_still_reports_failure() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         // Quiet here: streaming would print git's error over the test output.
         assert!(git_quiet(&["rev-parse", "--verify", "no-such-ref"], Some(&origin)).is_err());
@@ -345,7 +439,7 @@ mod tests {
     #[test]
     fn git_quiet_returns_output_and_reports_failure() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         assert_eq!(
             git_quiet(&["rev-parse", "--abbrev-ref", "HEAD"], Some(&origin)).unwrap(),
@@ -368,7 +462,7 @@ mod tests {
         // call passes one, or defaults to /), so a doomed cwd is simulated
         // per call rather than by moving the whole test process there.
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         let clone = env.root().join("clone");
         git_quiet(
@@ -386,7 +480,7 @@ mod tests {
     #[test]
     fn fixture_git_commits_with_the_isolated_identity() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         assert_eq!(fixture_git(&["log", "-1", "--format=%an"], &origin), "Test");
     }

@@ -48,7 +48,7 @@ pub(crate) fn env_vars() -> BTreeMap<String, String> {
 }
 
 #[cfg(test)]
-pub use test_env::{EnvGuard, push_env};
+pub use test_env::{EnvGuard, fake_cli, push_env};
 
 #[cfg(test)]
 mod test_env {
@@ -108,6 +108,20 @@ mod test_env {
                 extra.borrow_mut().pop();
             });
         }
+    }
+
+    /// Put a stub script named `name` first on this thread's PATH. The
+    /// stub is stored in `<dir>/bin`.
+    pub fn fake_cli(dir: &Path, name: &str, script: &str) -> EnvGuard {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin_dir = dir.join("bin");
+        let _ = std::fs::create_dir(&bin_dir);
+        let stub = bin_dir.join(name);
+        std::fs::write(&stub, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap_or_default();
+        push_env("PATH", &format!("{}:{path}", bin_dir.display()))
     }
 
     /// The latest value pushed for the variable on this thread.

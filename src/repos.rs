@@ -319,8 +319,11 @@ pub fn default_branch(cfg: &Config, name: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::fixtures::test_env;
     use crate::git::GitError;
-    use crate::testutil::{commit_file, commit_lfs_file, git, lfs_available, test_env};
+    use crate::git::fixtures::{
+        commit_file, commit_lfs_file, git, lfs_available, make_origin, origin_repo,
+    };
 
     #[test]
     fn name_from_url_derives_the_repo_name() {
@@ -395,7 +398,7 @@ mod tests {
     #[test]
     fn add_repo_registers_under_derived_name() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         let name = add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
@@ -406,7 +409,7 @@ mod tests {
     #[test]
     fn add_repo_registers_under_given_name() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         let name = add_repo(&env.cfg, &origin.to_string_lossy(), Some("custom")).unwrap();
 
@@ -417,7 +420,7 @@ mod tests {
     #[test]
     fn add_repo_treats_an_empty_name_as_unset() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         let name = add_repo(&env.cfg, &origin.to_string_lossy(), Some("")).unwrap();
 
@@ -428,7 +431,7 @@ mod tests {
     #[test]
     fn add_repo_mirrors_only_the_default_branch() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         git(&["branch", "other"], &origin);
 
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
@@ -445,7 +448,7 @@ mod tests {
     fn repo_names_include_dot_prefixed_repos() {
         // GitHub's `.github` repo is a common one; nothing marks it hidden.
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), Some(".github")).unwrap();
 
         assert_eq!(repo_names(&env.cfg), [".github"]);
@@ -470,7 +473,7 @@ mod tests {
     #[test]
     fn add_repo_rejects_names_outside_the_forge_alphabet() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         for name in ["a/b", "my repo", "@scratch", "ü"] {
             let err =
@@ -492,7 +495,7 @@ mod tests {
     #[test]
     fn add_repo_accepts_every_forge_name_character() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         add_repo(&env.cfg, &origin.to_string_lossy(), Some("A-z_0.9")).unwrap();
 
@@ -502,7 +505,7 @@ mod tests {
     #[test]
     fn add_repo_rejects_duplicates() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
         let err = add_repo(&env.cfg, &origin.to_string_lossy(), None)
@@ -521,7 +524,7 @@ mod tests {
     #[test]
     fn repo_names_sorted() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), Some("beta")).unwrap();
         add_repo(&env.cfg, &origin.to_string_lossy(), Some("alpha")).unwrap();
 
@@ -531,7 +534,7 @@ mod tests {
     #[test]
     fn repo_url_is_the_registered_url() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
         assert_eq!(
@@ -543,7 +546,7 @@ mod tests {
     #[test]
     fn update_repo_picks_up_new_origin_commits() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         commit_file(&origin, "new.txt", "x\n");
 
@@ -559,7 +562,7 @@ mod tests {
     #[test]
     fn update_repo_tolerates_an_empty_repo() {
         let env = test_env();
-        let origin = env.make_origin("empty", true);
+        let origin = make_origin(env.root(), "empty", true);
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
         update_repo(&env.cfg, "empty").unwrap();
@@ -593,7 +596,7 @@ mod tests {
             return;
         }
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         commit_lfs_file(&origin, "data.bin", "payload\n");
 
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
@@ -607,7 +610,7 @@ mod tests {
             return;
         }
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         commit_lfs_file(&origin, "data.bin", "payload\n");
 
@@ -619,7 +622,7 @@ mod tests {
     #[test]
     fn add_repo_skips_lfs_for_repos_without_it() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
 
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
@@ -629,7 +632,7 @@ mod tests {
     #[test]
     fn remove_repo_unregisters() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
         remove_repo(&env.cfg, "origin").unwrap();
@@ -657,7 +660,7 @@ mod tests {
     fn default_repos_round_trip_sorted_and_once_each() {
         let env = test_env();
         for name in ["origin", "tool"] {
-            let origin = env.make_origin(name, false);
+            let origin = make_origin(env.root(), name, false);
             add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         }
 
@@ -671,7 +674,7 @@ mod tests {
     #[test]
     fn a_default_set_before_there_could_be_several_still_reads() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         std::fs::write(default_repos_file(&env.cfg), "origin\n").unwrap();
 
@@ -695,7 +698,7 @@ mod tests {
     #[test]
     fn remove_repo_clears_the_default() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         set_default_repos(&env.cfg, &names(&["origin"])).unwrap();
 

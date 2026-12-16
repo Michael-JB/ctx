@@ -43,14 +43,15 @@ pub fn write(cfg: &Config, ctx: &Context) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::fixtures::test_env;
+    use crate::git::fixtures::{make_origin, origin_repo};
     use crate::lifecycle::RepoSpec;
-    use crate::testutil::test_env;
 
     #[test]
     fn the_context_file_applies_each_repo_s_environment() {
         let env = test_env();
         for repo in ["origin", "tool"] {
-            let origin = env.make_origin(repo, false);
+            let origin = make_origin(env.root(), repo, false);
             crate::repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         }
         let specs = [RepoSpec::parse("origin"), RepoSpec::parse("tool")];
@@ -83,7 +84,7 @@ mod tests {
     #[test]
     fn adding_a_repo_adds_its_environment() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         crate::repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         let ctx = crate::lifecycle::create(&env.cfg, &[], "pad", &Default::default()).unwrap();
 

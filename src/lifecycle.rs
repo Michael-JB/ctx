@@ -316,14 +316,17 @@ pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::fixtures::{TestEnv, test_env};
     use crate::contexts::*;
     use crate::errors::CtxError;
+    use crate::git::fixtures::{
+        commit_file, commit_lfs_file, git, lfs_available, make_origin, origin_repo,
+    };
     use crate::multiplexers::fake::{Call, FakeMux};
-    use crate::testutil::{TestEnv, commit_file, commit_lfs_file, git, lfs_available, test_env};
 
     fn registered() -> (TestEnv, PathBuf) {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         (env, origin)
     }
@@ -334,7 +337,7 @@ mod tests {
 
     fn two_repos() -> TestEnv {
         let (env, _origin) = registered();
-        let tool = env.make_origin("tool", false);
+        let tool = make_origin(env.root(), "tool", false);
         git(&["branch", "release"], &tool);
         commit_file(&tool, "on-main.txt", "x\n");
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
@@ -429,7 +432,7 @@ mod tests {
             return;
         }
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         commit_lfs_file(&origin, "data.bin", "payload\n");
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         // Only the mirror's LFS store may serve the checkout.
@@ -449,7 +452,7 @@ mod tests {
             return;
         }
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         commit_lfs_file(&origin, "data.bin", "x\n");
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         // A mirror missing LFS objects fails the clone's checkout; the explicit
@@ -648,7 +651,7 @@ mod tests {
     #[test]
     fn create_from_an_empty_repo() {
         let env = test_env();
-        let origin = env.make_origin("empty", true);
+        let origin = make_origin(env.root(), "empty", true);
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
         let ctx = create(&env, "empty", "feat");

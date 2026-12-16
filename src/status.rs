@@ -420,12 +420,14 @@ mod tests {
 
     use super::*;
     use crate::config;
+    use crate::config::fixtures::{TestEnv, test_env};
+    use crate::git::fixtures::{commit_file, origin_repo};
+    use crate::proc::fake_cli;
     use crate::repos::add_repo;
-    use crate::testutil::{TestEnv, commit_file, test_env};
 
     fn context() -> (TestEnv, Context) {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         let ctx = crate::lifecycle::create_context(&env.cfg, "origin", "feat", None).unwrap();
         (env, ctx)
@@ -500,7 +502,7 @@ mod tests {
     #[test]
     fn github_status_combines_the_query_fields() {
         let (env, ctx) = context();
-        let _gh = env.fake_cli("gh", "echo 'OPEN false MERGEABLE FAILURE'");
+        let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
 
         assert_eq!(github_status(target(&ctx)).as_deref(), Some("failing"));
     }
@@ -508,7 +510,7 @@ mod tests {
     #[test]
     fn github_status_without_a_pr_is_empty() {
         let (env, ctx) = context();
-        let _gh = env.fake_cli("gh", "exit 0");
+        let _gh = fake_cli(env.root(), "gh", "exit 0");
 
         assert_eq!(github_status(target(&ctx)), None);
     }
@@ -750,7 +752,7 @@ mod tests {
     #[test]
     fn github_swallows_gh_failures() {
         let (env, ctx) = context();
-        let _gh = env.fake_cli("gh", "exit 1");
+        let _gh = fake_cli(env.root(), "gh", "exit 1");
 
         assert_eq!(github_status(target(&ctx)), None);
     }
@@ -758,7 +760,7 @@ mod tests {
     #[test]
     fn column_status_dispatches_on_the_column_kind() {
         let (env, ctx) = context();
-        let _gh = env.fake_cli("gh", "echo 'OPEN false MERGEABLE FAILURE'");
+        let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
         std::fs::write(agent_status_file(&ctx.path), "idle\n").unwrap();
 
         assert_eq!(
