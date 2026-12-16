@@ -116,8 +116,9 @@ ctx rename my-cool-feature better-name
 
 ## Configuration
 
-Configure `ctx` via `$XDG_CONFIG_HOME/ctx/config.toml`. All fields shown with
-their defaults.
+Configure `ctx` via `$XDG_CONFIG_HOME/ctx/config.toml`, or via the file that
+the `CTX_CONFIG` environment variable points to. All fields shown with their
+defaults.
 
 ```toml
 contexts_dir = "~/.local/share/ctx/contexts"  # where contexts live, one directory each
@@ -220,9 +221,10 @@ bind g display-popup -E "ctx tui --exit"
 
 ### Repo environments
 
-Put a repo's variables in `~/.config/ctx/env/<repo>.sh`, as plain shell. Each
-session points `CTX_ENV` at a file sourcing those of the context's repos; have
-your shell pick it up, e.g. in `~/.zshrc`:
+Put a repo's environment variables in `env/<repo>.sh`, next to the config
+file, as shell `export` lines. In each session, `CTX_ENV` is set to the path
+of a file that sources `env/<repo>.sh` for every repo in the context. Source
+it from your shell rc, e.g. `~/.zshrc`:
 
 ```sh
 [ -f "$CTX_ENV" ] && . "$CTX_ENV"

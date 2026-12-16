@@ -259,10 +259,9 @@ impl Multiplexer for ZellijMultiplexer {
         }
         let layout_file = self.write_layout_file(ctx, values)?;
         let mut cmd = std::process::Command::new("zellij");
-        cmd.env_clear().envs(env_without_zellij()).env(
-            crate::envfile::SESSION_VARIABLE,
-            crate::envfile::context_file(&ctx.path),
-        );
+        cmd.env_clear()
+            .envs(env_without_zellij())
+            .envs(crate::multiplexer::session_env(ctx));
         cmd.args([
             "--layout",
             &layout_file,
@@ -299,10 +298,7 @@ impl Multiplexer for ZellijMultiplexer {
         } else {
             let layout_file = self.write_layout_file(ctx, values)?;
             new_command("zellij")
-                .env(
-                    crate::envfile::SESSION_VARIABLE,
-                    crate::envfile::context_file(&ctx.path),
-                )
+                .envs(crate::multiplexer::session_env(ctx))
                 .args([
                     "--session",
                     &session,
