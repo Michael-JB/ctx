@@ -381,25 +381,13 @@ fn cmd_rm(deps: &Deps, io: &mut Io, names: &[String], force: bool) -> Result<i32
 fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
     if !force {
-        let mut problems = Vec::new();
-        for checkout in &ctx.checkouts {
-            if crate::checkout::is_dirty(&checkout.path)? {
-                problems.push(format!("uncommitted changes in {}", checkout.repo));
-            }
-            let unpushed = crate::checkout::unpushed_commits(&checkout.path)?;
-            if !unpushed.is_empty() {
-                problems.push(format!(
-                    "{} unpushed commit(s) in {}",
-                    unpushed.len(),
-                    checkout.repo
-                ));
-            }
-        }
-        if !problems.is_empty() {
+        let unsaved = lifecycle::unsaved_work(&ctx)?;
+        if !unsaved.is_empty() {
+            let unsaved: Vec<String> = unsaved.iter().map(ToString::to_string).collect();
             return msg(format!(
                 "{} has {}; use --force to delete anyway",
                 ctx.name,
-                problems.join(" and ")
+                unsaved.join(" and ")
             ));
         }
     }

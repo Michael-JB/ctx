@@ -1799,18 +1799,13 @@ impl CtxTui {
     }
 
     fn confirm_delete(&mut self, ctx: Context) {
-        let mut problems = Vec::new();
-        for checkout in &ctx.checkouts {
-            if checkout::is_dirty(&checkout.path).unwrap_or(false) {
-                problems.push(format!("uncommitted changes in {}", checkout.repo));
+        let problems: Vec<String> = match lifecycle::unsaved_work(&ctx) {
+            Ok(unsaved) => unsaved.iter().map(ToString::to_string).collect(),
+            Err(err) => {
+                self.alert(err.to_string());
+                return;
             }
-            if !checkout::unpushed_commits(&checkout.path)
-                .unwrap_or_default()
-                .is_empty()
-            {
-                problems.push(format!("unpushed commits in {}", checkout.repo));
-            }
-        }
+        };
         let (message, label) = if problems.is_empty() {
             (format!("Permanently delete {}?", ctx.name), "Delete")
         } else {
