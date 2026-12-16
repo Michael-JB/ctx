@@ -112,6 +112,9 @@ enum Commands {
     AgentDocs,
     /// Print the installed version's changelog.
     Changelog,
+    /// Commands that only ctx itself runs.
+    #[command(subcommand, hide = true)]
+    Internal(InternalCommands),
     /// Entry points backing the builtins.
     #[command(subcommand, hide = true)]
     Builtin(BuiltinCommands),
@@ -125,6 +128,16 @@ enum BuiltinCommands {
     /// Adapters for Claude Code.
     #[command(subcommand)]
     Claude(ClaudeCommands),
+}
+
+#[derive(Subcommand)]
+enum InternalCommands {
+    /// List the checkouts of the context containing the current directory,
+    /// run the command in the selected one, and list them again when it exits.
+    InRepo {
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -563,7 +576,11 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
     // XXX: Remove in 4.0, with the migration.
     let reads_contexts = !matches!(
         command,
-        Commands::Migrate | Commands::AgentDocs | Commands::Changelog | Commands::Builtin(_)
+        Commands::Migrate
+            | Commands::AgentDocs
+            | Commands::Changelog
+            | Commands::Builtin(_)
+            | Commands::Internal(_)
     );
     if reads_contexts && crate::migrate::pending(&deps.cfg) {
         return msg(
@@ -591,6 +608,9 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
         }
         Commands::Changelog => {
             write!(io.out, "{}", include_str!("../CHANGELOG.md"))?;
+        }
+        Commands::Internal(InternalCommands::InRepo { command }) => {
+            crate::picker::run(&std::env::current_dir()?, &deps.cfg.theme, &command)?;
         }
         Commands::Builtin(BuiltinCommands::Claude(command)) => {
             let cwd = std::env::current_dir()?;

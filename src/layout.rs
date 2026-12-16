@@ -42,6 +42,9 @@ pub struct Pane {
     pub command: Option<String>, // None means a plain shell (unless a builtin is set)
     pub builtin: Option<String>, // a builtin standing in for a command
     pub args: Option<String>,    // extra flags appended to a builtin's command
+    // The pane's command runs in one checkout of the context at a time,
+    // not in the context's directory.
+    pub repo_scoped: bool,
     pub focus: bool,
 }
 
@@ -134,7 +137,7 @@ fn parse_node(data: &Table) -> Result<Node, LayoutError> {
             .collect::<Result<Vec<_>, _>>()?;
         return Ok(Node::Split(Split { direction, panes }));
     }
-    if let Some(unknown) = unknown_keys(data, &["command", "builtin", "args", "focus"]) {
+    if let Some(unknown) = unknown_keys(data, &["command", "builtin", "args", "scope", "focus"]) {
         return Err(LayoutError(format!("unknown pane key(s): {unknown}")));
     }
     if data.contains_key("command") && data.contains_key("builtin") {
@@ -154,10 +157,25 @@ fn parse_node(data: &Table) -> Result<Node, LayoutError> {
     if data.contains_key("args") && !data.contains_key("builtin") {
         return Err(LayoutError("pane args require a builtin".to_string()));
     }
+    let repo_scoped = match data.get("scope").map(coerce_string).as_deref() {
+        None | Some("context") => false,
+        Some("repo") => true,
+        Some(other) => {
+            return Err(LayoutError(format!(
+                "scope must be one of context, repo, got '{other}'"
+            )));
+        }
+    };
+    if repo_scoped && !data.contains_key("command") {
+        return Err(LayoutError(
+            "a pane scoped to a repo needs a command".to_string(),
+        ));
+    }
     Ok(Node::Pane(Pane {
         command: data.get("command").map(coerce_string),
         builtin,
         args: data.get("args").map(coerce_string),
+        repo_scoped,
         focus: data.get("focus").is_some_and(truthy),
     }))
 }
@@ -188,7 +206,8 @@ pub fn builtins_used(node: &Node) -> HashSet<&str> {
     }
 }
 
-/// Concretise builtin panes into command panes, for the session of `ctx`.
+/// Replace builtin and repo-scoped panes with plain command panes for
+/// the session of `ctx`.
 ///
 /// `values` carries creation-time key=value data for the builtins; None
 /// means the session is being recreated for an existing context.
@@ -198,19 +217,23 @@ pub fn resolve_layout(
     ctx: &Context,
 ) -> Node {
     match node {
-        Node::Pane(pane) => match &pane.builtin {
-            None => node.clone(),
-            Some(builtin) => Node::Pane(Pane {
-                command: Some(builtins::builtin_command(
-                    builtin,
-                    pane.args.as_deref(),
-                    values,
-                    ctx,
-                )),
+        Node::Pane(pane) => {
+            let command = match (&pane.builtin, &pane.command) {
+                (Some(builtin), _) => {
+                    builtins::builtin_command(builtin, pane.args.as_deref(), values, ctx)
+                }
+                // The pane runs the picker, and the picker runs the command.
+                (None, Some(command)) if pane.repo_scoped => {
+                    format!("ctx internal in-repo -- {command}")
+                }
+                _ => return node.clone(),
+            };
+            Node::Pane(Pane {
+                command: Some(command),
                 focus: pane.focus,
                 ..Pane::default()
-            }),
-        },
+            })
+        }
         Node::Split(split) => Node::Split(Split {
             direction: split.direction,
             panes: split
@@ -505,6 +528,47 @@ mod tests {
             pane(&format!(
                 "sh -c '{LAUNCH} --continue --add-dir /w/feat/api'"
             ))
+        );
+    }
+
+    #[test]
+    fn scope_repo_marks_a_command_pane() {
+        let node = parse("command = \"lazygit\"\nscope = \"repo\"").unwrap();
+
+        let Node::Pane(pane) = node else {
+            panic!("expected a pane")
+        };
+        assert!(pane.repo_scoped);
+        assert!(!matches!(
+            parse("command = \"nvim\"\nscope = \"context\"").unwrap(),
+            Node::Pane(Pane {
+                repo_scoped: true,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn scope_rejects_unknown_values_and_panes_without_a_command() {
+        assert!(err("command = \"x\"\nscope = \"tab\"").contains("scope must be one of"));
+        assert!(err("scope = \"repo\"").contains("needs a command"));
+        assert!(err("builtin = \"claude\"\nscope = \"repo\"").contains("needs a command"));
+    }
+
+    #[test]
+    fn resolve_puts_the_picker_before_a_repo_scoped_command() {
+        let node = Node::Pane(Pane {
+            command: Some("lazygit --debug".to_string()),
+            repo_scoped: true,
+            focus: true,
+            ..Pane::default()
+        });
+
+        let resolved = resolve_layout(&node, None, &ctx(&["api"]));
+
+        assert_eq!(
+            resolved,
+            focused_pane("ctx internal in-repo -- lazygit --debug")
         );
     }
 
