@@ -5,6 +5,10 @@
 //! response. Anything subprocess-heavy (creates, archives, status probes)
 //! runs on worker threads that only ever report back as events.
 
+mod checklist;
+mod render;
+mod table;
+
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,24 +16,22 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Block, BorderType, Cell as TableCell, Clear, Paragraph, Row, Table, TableState, Wrap,
-};
+use ratatui::layout::Rect;
 use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
 use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
-use crate::dates;
 use crate::errors::{CtxError, Result as CtxResult};
 use crate::git::git_quiet;
 use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::Multiplexer;
 use crate::proc::{carry_env, new_command};
 use crate::{checkout, forge, repos, status};
+
+use checklist::{Checklist, ChecklistStep};
+pub(crate) use render::theme_color;
+use table::{CellValue, PanelTable, TableRow, update_cell};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -86,166 +88,6 @@ impl Panel {
     }
 }
 
-/// One table cell: text plus the status vocabulary's style word, if any.
-///
-/// A cell may instead hold a moment, worded as "how long ago" at draw time
-/// so it stays current between refreshes.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CellValue {
-    text: String,
-    since: Option<SystemTime>,
-    style: Option<&'static str>,
-}
-
-impl CellValue {
-    fn plain(text: impl Into<String>) -> CellValue {
-        CellValue {
-            text: text.into(),
-            ..CellValue::default()
-        }
-    }
-
-    fn styled(text: impl Into<String>, style: Option<&'static str>) -> CellValue {
-        CellValue {
-            text: text.into(),
-            style,
-            ..CellValue::default()
-        }
-    }
-
-    fn since(at: SystemTime) -> CellValue {
-        CellValue {
-            since: Some(at),
-            ..CellValue::default()
-        }
-    }
-
-    fn text_at(&self, now: SystemTime) -> String {
-        match self.since {
-            Some(at) => dates::relative_time(at, now),
-            None => self.text.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-struct TableRow {
-    key: String,
-    // Rows of one group are adjacent. Values shared by the group are shown
-    // on its first row only.
-    group: String,
-    cells: Vec<CellValue>,
-    // Painted dimmed, to let rows of current interest stand out.
-    dim: bool,
-}
-
-/// A panel's table: keyed rows plus a cursor, ratatui-agnostic for tests.
-struct PanelTable {
-    headers: Vec<String>,
-    // The columns a group's rows share, shown on its first row only.
-    shared: Vec<usize>,
-    rows: Vec<TableRow>,
-    cursor: usize,
-    view: TableState,
-    // Visible rows at the last render, for page-wise movement.
-    page: usize,
-}
-
-impl PanelTable {
-    fn new(headers: Vec<String>) -> PanelTable {
-        PanelTable {
-            headers,
-            shared: Vec::new(),
-            rows: Vec::new(),
-            cursor: 0,
-            view: TableState::default(),
-            page: 10,
-        }
-    }
-
-    fn clear(&mut self) {
-        self.rows.clear();
-        self.cursor = 0;
-    }
-
-    fn add_row(&mut self, key: impl Into<String>, cells: Vec<CellValue>) -> &mut TableRow {
-        let key = key.into();
-        self.rows.push(TableRow {
-            group: key.clone(),
-            key,
-            cells,
-            dim: false,
-        });
-        self.rows.last_mut().expect("just pushed")
-    }
-
-    fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// The first row of the group `row` belongs to.
-    fn group_start(&self, row: usize) -> usize {
-        let mut start = row;
-        while start > 0 && self.rows[start - 1].group == self.rows[row].group {
-            start -= 1;
-        }
-        start
-    }
-
-    /// Whether `row` belongs to the group under the cursor.
-    fn in_cursor_group(&self, row: usize) -> bool {
-        self.rows
-            .get(self.cursor)
-            .is_some_and(|cursor| cursor.group == self.rows[row].group)
-    }
-
-    /// Put the cursor on the group that contains `row`. A group is always
-    /// selected as a whole.
-    fn move_cursor(&mut self, row: isize) {
-        if self.rows.is_empty() {
-            self.cursor = 0;
-            return;
-        }
-        let row = row.clamp(0, self.rows.len() as isize - 1) as usize;
-        self.cursor = self.group_start(row);
-    }
-
-    /// Move the cursor by `groups` groups, stopping at either end.
-    fn step(&mut self, groups: isize) {
-        for _ in 0..groups.unsigned_abs() {
-            let next = if groups > 0 {
-                let Some(past) =
-                    (self.cursor..self.rows.len()).find(|row| !self.in_cursor_group(*row))
-                else {
-                    return;
-                };
-                past
-            } else if self.cursor == 0 {
-                return;
-            } else {
-                self.cursor - 1
-            };
-            self.move_cursor(next as isize);
-        }
-    }
-
-    /// The key of the group under the cursor. For a row without a group,
-    /// this is the row's own key.
-    fn selected_key(&self) -> Option<&str> {
-        self.rows.get(self.cursor).map(|row| row.group.as_str())
-    }
-
-    fn update_cell(&mut self, key: &str, column: usize, cell: CellValue) {
-        update_cell(&mut self.rows, key, column, cell);
-    }
-
-    fn cursor_to_key(&mut self, key: &str) {
-        if let Some(index) = self.rows.iter().position(|row| row.group == key) {
-            self.cursor = self.group_start(index);
-        }
-    }
-}
-
 // A one-line summary lists at most this many repos by name.
 const SUMMARY_REPOS: usize = 3;
 
@@ -273,15 +115,6 @@ fn row_key(ctx: &Context, index: usize, checkout: Option<&Checkout>) -> String {
     }
 }
 
-fn update_cell(rows: &mut [TableRow], key: &str, column: usize, cell: CellValue) {
-    // The row may have been deleted or archived since the fetch started.
-    if let Some(row) = rows.iter_mut().find(|row| row.key == key)
-        && let Some(slot) = row.cells.get_mut(column)
-    {
-        *slot = cell;
-    }
-}
-
 enum PromptKind {
     NewName { repos: Vec<String> },
     AddRepo,
@@ -304,176 +137,10 @@ enum ConfirmKind {
     },
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ChecklistStep {
-    Stay,
-    Accept,
-    Cancel,
-    Quit,
-}
-
 /// What happens with the ticked repos when the checklist is accepted.
 enum ChecklistPurpose {
     NewContext,
     AddTo(Context),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChecklistLine {
-    Name,
-    AtCursor,
-    // A line that is not a name: the filter, or the number of names
-    // scrolled out of view.
-    Note,
-}
-
-/// A list of names with checkboxes, and a filter for long lists.
-struct Checklist {
-    title: String,
-    purpose: ChecklistPurpose,
-    items: Vec<(String, bool)>,
-    // An index into the names that match the filter.
-    cursor: usize,
-    filter: String,
-    filtering: bool,
-}
-
-impl Checklist {
-    /// A checklist of `names`. The names in `ticked` start ticked, and the
-    /// cursor starts on the first ticked name.
-    fn new(
-        title: String,
-        purpose: ChecklistPurpose,
-        names: Vec<String>,
-        ticked: &[String],
-    ) -> Checklist {
-        let cursor = names
-            .iter()
-            .position(|name| ticked.contains(name))
-            .unwrap_or(0);
-        Checklist {
-            title,
-            purpose,
-            items: names
-                .into_iter()
-                .map(|name| {
-                    let checked = ticked.contains(&name);
-                    (name, checked)
-                })
-                .collect(),
-            cursor,
-            filter: String::new(),
-            filtering: false,
-        }
-    }
-
-    /// The indices of the items that match the filter.
-    fn visible(&self) -> Vec<usize> {
-        let filter = self.filter.to_lowercase();
-        (0..self.items.len())
-            .filter(|index| self.items[*index].0.to_lowercase().contains(&filter))
-            .collect()
-    }
-
-    fn checked(self) -> Vec<String> {
-        self.items
-            .into_iter()
-            .filter_map(|(name, checked)| checked.then_some(name))
-            .collect()
-    }
-
-    /// Change the filter. The cursor stays on its item if the item still
-    /// matches.
-    fn refilter(&mut self, change: impl FnOnce(&mut String)) {
-        let item = self.visible().get(self.cursor).copied();
-        change(&mut self.filter);
-        self.cursor = item
-            .and_then(|item| self.visible().iter().position(|index| *index == item))
-            .unwrap_or(0);
-    }
-
-    fn step(&mut self, rows: isize) {
-        let count = self.visible().len() as isize;
-        if count > 0 {
-            self.cursor = (self.cursor as isize + rows).rem_euclid(count) as usize;
-        }
-    }
-
-    fn key(&mut self, key: KeyEvent) -> ChecklistStep {
-        if self.filtering {
-            match key.code {
-                KeyCode::Esc => {
-                    self.filtering = false;
-                    self.refilter(String::clear);
-                }
-                KeyCode::Enter => self.filtering = false,
-                KeyCode::Backspace => self.refilter(|filter| {
-                    filter.pop();
-                }),
-                KeyCode::Down => self.step(1),
-                KeyCode::Up => self.step(-1),
-                KeyCode::Char(typed) => self.refilter(|filter| filter.push(typed)),
-                _ => {}
-            }
-            return ChecklistStep::Stay;
-        }
-        match key.code {
-            KeyCode::Esc if self.filter.is_empty() => return ChecklistStep::Cancel,
-            KeyCode::Esc => self.refilter(String::clear),
-            KeyCode::Char('q') => return ChecklistStep::Quit,
-            KeyCode::Enter => return ChecklistStep::Accept,
-            KeyCode::Char('/') => self.filtering = true,
-            KeyCode::Char(' ') => {
-                if let Some(item) = self.visible().get(self.cursor) {
-                    self.items[*item].1 = !self.items[*item].1;
-                }
-            }
-            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => self.step(1),
-            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => self.step(-1),
-            _ => {}
-        }
-        ChecklistStep::Stay
-    }
-
-    /// The title, followed by the number of ticked names. Ticked names can
-    /// be scrolled or filtered out of view.
-    fn heading(&self) -> String {
-        let ticked = self.items.iter().filter(|(_, checked)| *checked).count();
-        format!("{} ({ticked})", self.title)
-    }
-
-    /// The lines to draw: the filter if one is set, then up to `window`
-    /// names around the cursor, with a note above and below giving the
-    /// number of names not shown.
-    fn lines(&self, window: usize) -> Vec<(String, ChecklistLine)> {
-        let mut lines = Vec::new();
-        if self.filtering || !self.filter.is_empty() {
-            lines.push((format!("/{}", self.filter), ChecklistLine::Note));
-        }
-        let visible = self.visible();
-        let first = (self.cursor + 1).saturating_sub(window);
-        let last = visible.len().min(first + window);
-        if first > 0 {
-            lines.push((format!("↑ {first} more"), ChecklistLine::Note));
-        }
-        for (row, item) in visible.iter().enumerate().take(last).skip(first) {
-            let (name, checked) = &self.items[*item];
-            let mark = if *checked { "x" } else { " " };
-            let kind = if row == self.cursor {
-                ChecklistLine::AtCursor
-            } else {
-                ChecklistLine::Name
-            };
-            lines.push((format!("[{mark}] {name}"), kind));
-        }
-        if last < visible.len() {
-            lines.push((
-                format!("↓ {} more", visible.len() - last),
-                ChecklistLine::Note,
-            ));
-        }
-        lines
-    }
 }
 
 enum Modal {
@@ -492,7 +159,7 @@ enum Modal {
     Help {
         panel: Panel,
     },
-    Checklist(Checklist),
+    Checklist(Checklist<ChecklistPurpose>),
     Confirm {
         message: String,
         confirm_label: &'static str,
@@ -2173,417 +1840,6 @@ impl CtxTui {
         crate::git::kill_inflight();
         Ok(result)
     }
-
-    // ------------------------------------------------------------------
-    // Rendering
-
-    pub fn render(&mut self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        let filter_height = u16::from(self.filter.is_some());
-        let [contexts_area, bottom_area, filter_area, footer_area] = Layout::vertical([
-            Constraint::Fill(7),
-            Constraint::Fill(3),
-            Constraint::Length(filter_height),
-            Constraint::Length(1),
-        ])
-        .areas(area);
-        let [repos_area, archived_area] =
-            Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).areas(bottom_area);
-        self.areas = HashMap::from([
-            (Panel::Contexts, contexts_area),
-            (Panel::Repos, repos_area),
-            (Panel::Archived, archived_area),
-        ]);
-        self.render_panel(Panel::Contexts, contexts_area, buffer);
-        self.render_panel(Panel::Repos, repos_area, buffer);
-        self.render_panel(Panel::Archived, archived_area, buffer);
-        if self.filter.is_some() {
-            self.render_filter(filter_area, buffer);
-        }
-        self.render_footer(footer_area, buffer);
-        self.render_modal(area, buffer);
-    }
-
-    fn render_panel(&mut self, panel: Panel, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        let theme = self.cfg.theme.clone();
-        let busy = self.busy.contains(&panel);
-        let focused = self.panel == panel && !self.filter_editing() && self.modal.is_none();
-        let border = if focused {
-            theme_color(&theme.border_active)
-        } else {
-            theme_color(&theme.border_inactive)
-        };
-        let mut title = panel.title().to_string();
-        if busy {
-            let frame = SPINNER_FRAMES[self.spinner_frame % SPINNER_FRAMES.len()];
-            title = format!("{title} {frame}");
-        }
-        let border = Style::default().fg(border);
-        let mut block = Block::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(border)
-            .title(title);
-        if panel == Panel::Contexts {
-            let update = self.update.as_deref();
-            block = block.title_top(version_line(border, update).right_aligned());
-        }
-        let inner = block.inner(area);
-        block.render_widget(area, buffer);
-
-        let table = self.table_mut(panel);
-        // One header line inside the borders; the rest is a page of rows.
-        table.page = inner.height.saturating_sub(1).max(1) as usize;
-        let columns = table.headers.len();
-        let now = SystemTime::now();
-        let mut widths = vec![0usize; columns];
-        for (index, header) in table.headers.iter().enumerate() {
-            widths[index] = header.chars().count();
-        }
-        for row in &table.rows {
-            for (index, cell) in row.cells.iter().enumerate() {
-                widths[index] = widths[index].max(cell.text_at(now).chars().count());
-            }
-        }
-        let foreground = theme_color(&theme.foreground);
-        let header = Row::new(
-            table
-                .headers
-                .iter()
-                .map(|header| TableCell::from(header.as_str())),
-        )
-        .style(Style::default().fg(foreground).bold());
-        let mut base = Style::default().fg(foreground);
-        if busy {
-            base = base.add_modifier(Modifier::DIM);
-        }
-        // lazygit-style selection: only the focused panel shows its cursor;
-        // bright-bold status colours keep their contrast on it.
-        let highlight = if focused {
-            Style::default()
-                .bg(theme_color(&theme.selection))
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-        };
-        let rows: Vec<Row> = table
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                // The widget highlights the cursor's row. The other rows of the
-                // group are styled here to match.
-                let grouped = index != table.cursor && table.in_cursor_group(index);
-                let base = if row.dim {
-                    base.add_modifier(Modifier::DIM)
-                } else {
-                    base
-                };
-                let continues = index > 0 && table.rows[index - 1].group == row.group;
-                Row::new(row.cells.iter().enumerate().map(|(column, cell)| {
-                    if continues && table.shared.contains(&column) {
-                        return TableCell::from("");
-                    }
-                    let mut style = base;
-                    if let Some(name) = cell.style {
-                        style = style.patch(status_style(name));
-                    }
-                    TableCell::from(cell.text_at(now)).style(style)
-                }))
-                .style(if grouped { highlight } else { Style::default() })
-            })
-            .collect();
-        table
-            .view
-            .select((!table.rows.is_empty()).then_some(table.cursor));
-        let widget = Table::new(
-            rows,
-            widths
-                .iter()
-                .map(|width| Constraint::Length(*width as u16))
-                .collect::<Vec<_>>(),
-        )
-        .header(header)
-        .column_spacing(2)
-        .row_highlight_style(highlight);
-        ratatui::widgets::StatefulWidget::render(widget, inner, buffer, &mut table.view);
-    }
-
-    fn render_filter(&self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        let Some(filter) = &self.filter else {
-            return;
-        };
-        let value = filter.query.value();
-        let line = if !filter.editing {
-            Line::from(Span::styled(format!(" /{value}"), Style::default().dim()))
-        } else if value.is_empty() {
-            Line::from(vec![
-                Span::raw(" /"),
-                Span::styled("filter", Style::default().dim()),
-            ])
-        } else {
-            Line::from(format!(" /{value}"))
-        };
-        Paragraph::new(line).render_widget(area, buffer);
-    }
-
-    fn render_footer(&self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        let bindings: &[(&str, &str)] = match self.panel {
-            Panel::Contexts => &[
-                ("space", "Open"),
-                ("o", "Open PRs"),
-                ("a", "Add repos"),
-                ("d", "Archive"),
-                ("D", "Delete"),
-                ("p", "Archive stale"),
-                ("r", "Rename"),
-                ("n", "New context"),
-                ("/", "Filter"),
-                ("R", "Refresh"),
-                ("q", "Quit"),
-                ("?", "Help"),
-            ],
-            Panel::Repos => &[
-                ("a", "Add repo"),
-                ("*", "Toggle default"),
-                ("d", "Remove repo"),
-                ("n", "New context"),
-                ("/", "Filter"),
-                ("R", "Refresh"),
-                ("q", "Quit"),
-                ("?", "Help"),
-            ],
-            Panel::Archived => &[
-                ("space", "Unarchive + open"),
-                ("u", "Unarchive"),
-                ("d", "Delete"),
-                ("r", "Rename"),
-                ("e", "Empty"),
-                ("p", "Prune"),
-                ("n", "New context"),
-                ("/", "Filter"),
-                ("R", "Refresh"),
-                ("q", "Quit"),
-                ("?", "Help"),
-            ],
-        };
-        let mut bindings = bindings.to_vec();
-        if self.filter.is_some() && !self.filter_editing() {
-            bindings.insert(0, ("esc", "Clear filter"));
-        }
-        let mut spans = Vec::new();
-        for (key, label) in &bindings {
-            if !spans.is_empty() {
-                spans.push(Span::raw("  "));
-            }
-            spans.push(Span::styled(*key, Style::default().bold()));
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(*label, Style::default().dim()));
-        }
-        Paragraph::new(Line::from(spans)).render_widget(area, buffer);
-    }
-
-    fn render_modal(&mut self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        self.button_areas.clear();
-        let Some(modal) = &self.modal else {
-            return;
-        };
-        // The help dialog sizes to its widest binding line; the rest stay
-        // at the classic dialog width.
-        let width = match modal {
-            Modal::Help { panel } => {
-                let bindings = panel_keybindings(*panel);
-                let pad = bindings
-                    .iter()
-                    .map(|(key, _)| key.chars().count())
-                    .max()
-                    .unwrap_or(0)
-                    + 3;
-                let widest = bindings
-                    .iter()
-                    .map(|(_, desc)| pad + desc.chars().count())
-                    .max()
-                    .unwrap_or(0) as u16;
-                widest + 6
-            }
-            _ => 60,
-        };
-        let width = width.min(area.width.saturating_sub(4)).max(20);
-        let inner_width = width.saturating_sub(6) as usize;
-        // Title, body, whether an input field follows, confirm buttons.
-        type ModalParts<'a> = (
-            Option<String>,
-            Vec<Line<'a>>,
-            bool,
-            Option<(&'a str, usize)>,
-        );
-        let (title, body_lines, has_input, buttons): ModalParts = match modal {
-            Modal::Prompt { title, .. } => (Some(title.clone()), Vec::new(), true, None),
-            Modal::Alert { message } => {
-                // Errors quote whatever failed (git argv, paths); the text
-                // renders verbatim, never as markup.
-                (None, wrapped_lines(message, inner_width), false, None)
-            }
-            Modal::Help { panel } => {
-                let bindings = panel_keybindings(*panel);
-                // Pad keys to the longest so the descriptions align.
-                let pad = bindings
-                    .iter()
-                    .map(|(key, _)| key.chars().count())
-                    .max()
-                    .unwrap_or(0)
-                    + 3;
-                let mut lines = vec![Line::from(format!("Keybindings ({})", panel.name()))];
-                lines.push(Line::default());
-                for (key, desc) in bindings {
-                    let fill = " ".repeat(pad - key.chars().count());
-                    lines.push(Line::from(format!("{key}{fill}{desc}")));
-                }
-                (None, lines, false, None)
-            }
-            Modal::Checklist(list) => {
-                // Show as many names as fit on the screen, within limits.
-                let window = (area.height as usize).saturating_sub(12).clamp(5, 30);
-                let lines = list
-                    .lines(window)
-                    .into_iter()
-                    .map(|(text, kind)| {
-                        let style = match kind {
-                            ChecklistLine::Name => Style::default(),
-                            ChecklistLine::AtCursor => {
-                                Style::default().add_modifier(Modifier::REVERSED)
-                            }
-                            ChecklistLine::Note => Style::default().dim(),
-                        };
-                        Line::from(text).style(style)
-                    })
-                    .collect();
-                (Some(list.heading()), lines, false, None)
-            }
-            Modal::Confirm {
-                message,
-                confirm_label,
-                selected,
-                ..
-            } => (
-                None,
-                wrapped_lines(message, inner_width),
-                false,
-                Some((confirm_label, *selected)),
-            ),
-        };
-        let mut height = body_lines.len() as u16 + 4;
-        if title.is_some() {
-            height += 2;
-        }
-        if has_input {
-            height += 3;
-        }
-        if buttons.is_some() {
-            height += 2;
-        }
-        let height = height.min(area.height);
-        let popup = Rect {
-            x: area.x + (area.width.saturating_sub(width)) / 2,
-            y: area.y + (area.height.saturating_sub(height)) / 2,
-            width,
-            height,
-        };
-        Clear.render_widget(popup, buffer);
-        let block = Block::bordered().border_type(BorderType::Rounded);
-        let inner = block.inner(popup);
-        block.render_widget(popup, buffer);
-        let inner = inner.inner(Margin::new(2, 1));
-        let mut y = inner.y;
-        if let Some(title) = title {
-            Paragraph::new(title).render_widget(
-                Rect {
-                    height: 1,
-                    y,
-                    ..inner
-                },
-                buffer,
-            );
-            y += 2;
-        }
-        if !body_lines.is_empty() {
-            let height = body_lines.len() as u16;
-            Paragraph::new(body_lines)
-                .wrap(Wrap { trim: false })
-                .render_widget(Rect { height, y, ..inner }, buffer);
-            y += height + 1;
-        }
-        if has_input
-            && let Some(Modal::Prompt {
-                input,
-                placeholder,
-                kind,
-                ..
-            }) = &self.modal
-        {
-            let field = Rect {
-                height: 3,
-                y,
-                ..inner
-            };
-            let border_active = theme_color(&self.cfg.theme.border_active);
-            let block = Block::bordered()
-                .border_type(BorderType::Rounded)
-                .border_style(Style::default().fg(border_active));
-            let text_area = block.inner(field);
-            block.render_widget(field, buffer);
-            let value = input.value();
-            let line = if value.is_empty() {
-                Line::from(Span::styled(*placeholder, Style::default().dim()))
-            } else if matches!(kind, PromptKind::RepoPassword { .. }) {
-                Line::from("*".repeat(value.chars().count()))
-            } else {
-                Line::from(value.to_string())
-            };
-            Paragraph::new(line).render_widget(text_area, buffer);
-            // A visible cursor: invert the cell the input writes next.
-            let cursor_x = text_area.x + (input.visual_cursor() as u16).min(text_area.width - 1);
-            if let Some(cell) = buffer.cell_mut((cursor_x, text_area.y)) {
-                cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
-            }
-        }
-        if let Some((label, selected)) = buttons {
-            let confirm = format!("[ {label} ]");
-            let cancel = "[ Cancel ]".to_string();
-            let total = (confirm.chars().count() + 2 + cancel.chars().count()) as u16;
-            let start = inner.x + inner.width.saturating_sub(total);
-            let confirm_area = Rect {
-                x: start,
-                y,
-                width: confirm.chars().count() as u16,
-                height: 1,
-            };
-            let cancel_area = Rect {
-                x: start + confirm_area.width + 2,
-                y,
-                width: cancel.chars().count() as u16,
-                height: 1,
-            };
-            let selected_style = Style::default().add_modifier(Modifier::REVERSED);
-            Paragraph::new(Span::styled(
-                confirm,
-                if selected == 0 {
-                    selected_style.fg(Color::LightRed)
-                } else {
-                    Style::default().fg(Color::LightRed)
-                },
-            ))
-            .render_widget(confirm_area, buffer);
-            Paragraph::new(Span::styled(
-                cancel,
-                if selected == 1 {
-                    selected_style
-                } else {
-                    Style::default()
-                },
-            ))
-            .render_widget(cancel_area, buffer);
-            self.button_areas = vec![confirm_area, cancel_area];
-        }
-    }
 }
 
 enum Teardown {
@@ -2647,154 +1903,14 @@ fn fuzzy_match(query: &str, name: &str) -> bool {
     true
 }
 
-fn wrapped_lines(message: &str, width: usize) -> Vec<Line<'static>> {
-    use unicode_width::UnicodeWidthChar;
-
-    // Wrap by display width, not character count: a double-width character
-    // would otherwise overflow the popup and clip the message tail.
-    let width = width.max(10);
-    let mut lines = Vec::new();
-    for raw in message.lines() {
-        if raw.is_empty() {
-            lines.push(Line::default());
-            continue;
-        }
-        let mut current = String::new();
-        let mut used = 0;
-        for ch in raw.chars() {
-            let ch_width = ch.width().unwrap_or(0);
-            if used + ch_width > width && !current.is_empty() {
-                lines.push(Line::from(std::mem::take(&mut current)));
-                used = 0;
-            }
-            current.push(ch);
-            used += ch_width;
-        }
-        if !current.is_empty() {
-            lines.push(Line::from(current));
-        }
-    }
-    lines
-}
-
-fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
-    let panel_bindings: &[(&str, &str)] = match panel {
-        Panel::Contexts => &[
-            ("enter / space", "open context"),
-            ("o", "open the context's PRs in the browser"),
-            ("a", "add repos to context"),
-            ("n", "new context"),
-            ("d", "archive context"),
-            ("D", "permanently delete context"),
-            ("p", "archive all stale (dimmed) contexts"),
-            ("r", "rename context"),
-        ],
-        Panel::Repos => &[
-            ("n", "new context"),
-            ("a", "add repo"),
-            ("*", "toggle as a default repo"),
-            ("d", "remove repo"),
-        ],
-        Panel::Archived => &[
-            ("enter / space", "unarchive and open context"),
-            ("u", "unarchive context"),
-            ("n", "new context"),
-            ("d / D", "permanently delete context"),
-            ("r", "rename context"),
-            ("e", "empty the archive"),
-            ("p", "prune old archived contexts"),
-        ],
-    };
-    let common: &[(&str, &str)] = &[
-        ("j / k / ↓ / ↑", "move within panel"),
-        ("g / G", "jump to top / bottom"),
-        ("h / l / ← / → / tab / shift-tab", "switch panel"),
-        ("1 / 2 / 3", "jump to panel"),
-        ("/", "fuzzy filter by repo and name"),
-        ("R", "refresh"),
-        ("?", "this help"),
-        ("q / ctrl+c", "quit"),
-    ];
-    panel_bindings.iter().chain(common).copied().collect()
-}
-
-/// Map a theme colour (ansi name or hex) onto a terminal colour.
-pub(crate) fn theme_color(name: &str) -> Color {
-    if let Some(hex) = name.strip_prefix('#')
-        && hex.len() == 6
-        && let Ok(value) = u32::from_str_radix(hex, 16)
-    {
-        return Color::Rgb((value >> 16) as u8, (value >> 8) as u8, value as u8);
-    }
-    match name {
-        "ansi_default" => Color::Reset,
-        "ansi_black" => Color::Black,
-        "ansi_red" => Color::Red,
-        "ansi_green" => Color::Green,
-        "ansi_yellow" => Color::Yellow,
-        "ansi_blue" => Color::Blue,
-        "ansi_magenta" => Color::Magenta,
-        "ansi_cyan" => Color::Cyan,
-        "ansi_white" => Color::White,
-        _ => Color::Reset,
-    }
-}
-
-/// This build's version, for the Contexts panel's top border, with the
-/// newer release after it when one is known. A segment of border trails it
-/// so the text sits one cell in from the corner while the frame stays
-/// continuous.
-fn version_line(border: Style, update: Option<&str>) -> Line<'static> {
-    let mut spans = vec![Span::styled(
-        concat!("v", env!("CARGO_PKG_VERSION")),
-        Style::default().dim(),
-    )];
-    if let Some(version) = update {
-        spans.push(Span::styled(
-            format!(" (v{version} available)"),
-            Style::default().fg(Color::LightYellow),
-        ));
-    }
-    spans.push(Span::styled(
-        BorderType::Rounded.to_border_set().horizontal_top,
-        border,
-    ));
-    Line::from(spans)
-}
-
-/// A status vocabulary style ("bold bright_green") as a terminal style.
-fn status_style(name: &str) -> Style {
-    let mut style = Style::default();
-    for word in name.split_whitespace() {
-        style = match word {
-            "bold" => style.add_modifier(Modifier::BOLD),
-            "bright_green" => style.fg(Color::LightGreen),
-            "bright_cyan" => style.fg(Color::LightCyan),
-            "bright_yellow" => style.fg(Color::LightYellow),
-            "bright_red" => style.fg(Color::LightRed),
-            "bright_magenta" => style.fg(Color::LightMagenta),
-            "bright_black" => style.fg(Color::DarkGray),
-            _ => style,
-        };
-    }
-    style
-}
-
-/// Widget rendering without a Frame, so tests can draw into a plain buffer.
-trait RenderWidget {
-    fn render_widget(self, area: Rect, buffer: &mut ratatui::buffer::Buffer);
-}
-
-impl<W: ratatui::widgets::Widget> RenderWidget for W {
-    fn render_widget(self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        self.render(area, buffer);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use ratatui::buffer::Buffer;
 
+    use ratatui::style::Color;
+
+    use super::checklist::ChecklistLine;
+    use super::render::*;
     use super::*;
     use crate::config::StatusColumn;
     use crate::config::fixtures::{TestEnv, test_env};
@@ -3251,7 +2367,7 @@ mod tests {
 
     const WINDOW: usize = 10;
 
-    fn checklist(count: usize) -> Checklist {
+    fn checklist(count: usize) -> Checklist<ChecklistPurpose> {
         let names = (0..count).map(|index| format!("repo-{index:02}")).collect();
         Checklist::new(
             "Repos".to_string(),
@@ -3261,7 +2377,7 @@ mod tests {
         )
     }
 
-    fn press(list: &mut Checklist, codes: &[KeyCode]) {
+    fn press(list: &mut Checklist<ChecklistPurpose>, codes: &[KeyCode]) {
         for code in codes {
             list.key(KeyEvent::new(*code, KeyModifiers::NONE));
         }
