@@ -394,11 +394,13 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
             ));
         }
     }
+    // If this fails, the context is unchanged and keeps its session.
+    let doomed = contexts::stage_removal(&ctx)?;
     // Kill last: killing our own session takes this process down with it,
     // so nothing after the kill is guaranteed to run. Kill even when the
-    // removal (or the echo — e.g. a broken pipe) fails half-way; the
-    // startup sweep finishes the removal.
-    let removed = contexts::remove_context(&ctx);
+    // deletion (or the echo, e.g. a broken pipe) fails half-way; the
+    // startup sweep finishes the deletion.
+    let removed = contexts::finish_removal(&doomed);
     let echoed = match &removed {
         Ok(()) => writeln!(io.out, "removed {}", ctx.name),
         Err(_) => Ok(()),
@@ -1391,6 +1393,25 @@ mod tests {
 
         assert_ne!(run.code, 0);
         assert_eq!(mux.state().killed, ["feat"]);
+    }
+
+    #[test]
+    fn rm_keeps_the_session_when_the_context_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_env, deps, mux) = registered();
+        let ctx = create(&deps, "feat");
+        mux.state().running.push("feat".to_string());
+        // Nothing can be renamed in a read-only directory.
+        let parent = ctx.path.parent().unwrap();
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let run = invoke(&["rm", "--force", "feat"], &deps);
+
+        std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_ne!(run.code, 0);
+        assert!(mux.state().killed.is_empty());
+        assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
     }
 
     #[test]
