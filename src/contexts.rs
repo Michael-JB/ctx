@@ -576,9 +576,9 @@ pub fn rename_context(cfg: &Config, ctx: &Context, name: &str) -> Result<Context
     Ok(read(&ctx.path, name))
 }
 
-/// Take a context off its name with one rename; the returned corpse is
-/// hidden from listings and costs `finish_removal` (or the startup sweep)
-/// the actual delete.
+/// Rename a context's directory so that listings no longer show it. The
+/// returned directory still has to be deleted, by `finish_removal` or by
+/// the startup sweep.
 ///
 /// A checkout can hold millions of files (virtualenvs, build output), so
 /// the delete takes long where the rename is instant.
