@@ -51,23 +51,16 @@ struct SessionArgs {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a context holding a fresh checkout of REPO on a new local branch.
+    /// Create a context with a fresh checkout of each given repo, on a new local branch.
     ///
     /// NAME defaults to a random adjective-animal pair.
     New {
-        repo: String,
         name: Option<String>,
-        /// Base branch (default: the repo's default branch).
-        #[arg(short = 'b', long = "branch")]
-        base: Option<String>,
-        #[command(flatten)]
-        session: SessionArgs,
-    },
-    /// Create a scratch context: one holding no repo, in the usual session.
-    ///
-    /// NAME defaults to a random adjective-animal pair.
-    Scratch {
-        name: Option<String>,
+        /// A repo to check out; repeat the flag or separate with commas for
+        /// several. `<repo>@<branch>` bases that repo's work branch on a
+        /// branch other than its default.
+        #[arg(short = 'r', long = "repo", value_name = "REPO[,REPO...]")]
+        repos: Vec<String>,
         #[command(flatten)]
         session: SessionArgs,
     },
@@ -181,12 +174,20 @@ fn parse_assignments(cfg: &Config, assignments: &[String]) -> Result<HashMap<Str
     Ok(values)
 }
 
+/// Parse repo arguments. Each argument is a comma-separated list of repos.
+fn parse_specs(repos: &[String]) -> Vec<contexts::RepoSpec> {
+    repos
+        .iter()
+        .flat_map(|list| list.split(','))
+        .map(contexts::RepoSpec::parse)
+        .collect()
+}
+
 fn create_and_open(
     deps: &Deps,
     io: &mut Io,
-    repo: Option<&str>,
+    specs: &[contexts::RepoSpec],
     name: Option<String>,
-    base: Option<&str>,
     session: SessionArgs,
 ) -> Result<()> {
     let values = parse_assignments(&deps.cfg, &session.assignments)?;
@@ -194,7 +195,7 @@ fn create_and_open(
         Some(name) => name,
         None => contexts::random_name(&deps.cfg)?,
     };
-    let ctx = contexts::create(&deps.cfg, repo, &name, base, None)?;
+    let ctx = contexts::create(&deps.cfg, specs, &name, &contexts::Refreshes::new())?;
     writeln!(io.out, "created {} at {}", ctx.name, ctx.path.display())?;
     if session.detach {
         deps.mux.create(&ctx, Some(&values))?;
@@ -453,15 +454,8 @@ fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
             let ctx = contexts::find_context(&deps.cfg, &name)?;
             deps.mux.open(&ctx, None)?;
         }
-        Some(crate::tui::Request::New { repo, name, base }) => {
-            create_and_open(
-                deps,
-                io,
-                repo.as_deref(),
-                Some(name),
-                base.as_deref(),
-                SessionArgs::default(),
-            )?;
+        Some(crate::tui::Request::New { repos, name }) => {
+            create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
         }
         None => {}
     }
@@ -554,14 +548,10 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
     match command {
         Commands::Migrate => return cmd_migrate(deps, io),
         Commands::New {
-            repo,
             name,
-            base,
+            repos,
             session,
-        } => create_and_open(deps, io, Some(&repo), name, base.as_deref(), session)?,
-        Commands::Scratch { name, session } => {
-            create_and_open(deps, io, None, name, None, session)?
-        }
+        } => create_and_open(deps, io, &parse_specs(&repos), name, session)?,
         Commands::Open { name } => cmd_open(deps, io, &name)?,
         Commands::List { archived } => cmd_list(deps, io, archived)?,
         Commands::Rm { names, force } => return cmd_rm(deps, io, &names, force),
@@ -799,7 +789,7 @@ mod tests {
         let run = invoke(&["agent-docs"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("ctx new <repo> <name> --detach"));
+        assert!(run.out.contains("ctx new <name> -r <repo> --detach"));
         assert!(run.out.contains("--set prompt=\""));
     }
 
@@ -838,17 +828,64 @@ mod tests {
     fn new_reports_the_created_context() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "origin", "feat"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin"], &deps);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created feat"));
+    }
+
+    fn two_repos() -> (TestEnv, Deps, SpyMultiplexer) {
+        let (env, deps, mux) = registered();
+        let tool = env.make_origin("tool", false);
+        crate::testutil::git(&["branch", "release"], &tool);
+        commit_file(&tool, "on-main.txt", "x\n");
+        repos::add_repo(&deps.cfg, &tool.to_string_lossy(), None).unwrap();
+        (env, deps, mux)
+    }
+
+    #[test]
+    fn new_checks_out_every_repo_listed() {
+        let (_env, deps, mux) = two_repos();
+
+        let run = invoke(
+            &["new", "feat", "-r", "origin", "-r", "tool@release"],
+            &deps,
+        );
+
+        assert_eq!(run.code, 0, "{}", run.err);
+        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        assert_eq!(ctx.repos(), "origin, tool");
+        assert!(!ctx.path.join("tool").join("on-main.txt").exists());
+        assert_eq!(mux.state().opened, ["feat"]);
+    }
+
+    #[test]
+    fn new_bases_a_repo_on_the_branch_after_its_at() {
+        let (_env, deps, _mux) = two_repos();
+
+        let run = invoke(&["new", "feat", "-r", "tool@release"], &deps);
+
+        assert_eq!(run.code, 0, "{}", run.err);
+        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        assert!(!ctx.path.join("tool").join("on-main.txt").exists());
+    }
+
+    #[test]
+    fn new_takes_repos_by_flag_only() {
+        let (_env, deps, _mux) = registered();
+
+        // The order before 3.0: a second positional is no longer a name.
+        let run = invoke(&["new", "origin", "pad"], &deps);
+
+        assert_ne!(run.code, 0);
+        assert!(contexts::list_contexts(&deps.cfg).is_empty());
     }
 
     #[test]
     fn new_without_a_name_generates_one() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "origin"], &deps);
+        let run = invoke(&["new", "-r", "origin"], &deps);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created "));
@@ -858,7 +895,7 @@ mod tests {
     fn new_opens_a_session() {
         let (_env, deps, mux) = registered();
 
-        invoke(&["new", "origin", "feat"], &deps);
+        invoke(&["new", "feat", "-r", "origin"], &deps);
 
         assert_eq!(mux.state().opened, ["feat"]);
     }
@@ -868,7 +905,7 @@ mod tests {
         let env = test_env();
         let (deps, _mux) = deps_for(&env);
 
-        let run = invoke(&["new", "nope", "feat"], &deps);
+        let run = invoke(&["new", "feat", "-r", "nope"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("not registered"));
@@ -878,7 +915,7 @@ mod tests {
     fn new_detach_creates_the_session_without_opening() {
         let (_env, deps, mux) = registered();
 
-        let run = invoke(&["new", "origin", "feat", "--detach"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
 
         assert_eq!(run.code, 0);
         let state = mux.state();
@@ -888,11 +925,11 @@ mod tests {
     }
 
     #[test]
-    fn scratch_reports_the_created_context() {
+    fn new_without_repos_reports_the_created_context() {
         let env = test_env();
         let (deps, mux) = deps_for(&env);
 
-        let run = invoke(&["scratch", "pad"], &deps);
+        let run = invoke(&["new", "pad"], &deps);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created pad at"));
@@ -903,11 +940,11 @@ mod tests {
     }
 
     #[test]
-    fn scratch_without_a_name_generates_one() {
+    fn new_without_repos_or_a_name_generates_one() {
         let env = test_env();
         let (deps, _mux) = deps_for(&env);
 
-        let run = invoke(&["scratch"], &deps);
+        let run = invoke(&["new"], &deps);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created "));
@@ -915,11 +952,11 @@ mod tests {
     }
 
     #[test]
-    fn scratch_detach_creates_the_session_without_opening() {
+    fn new_without_repos_detach_creates_the_session_without_opening() {
         let env = test_env();
         let (deps, mux) = deps_for(&env);
 
-        let run = invoke(&["scratch", "pad", "--detach"], &deps);
+        let run = invoke(&["new", "pad", "--detach"], &deps);
 
         assert_eq!(run.code, 0);
         let state = mux.state();
@@ -928,12 +965,12 @@ mod tests {
     }
 
     #[test]
-    fn scratch_set_passes_values_to_the_session() {
+    fn new_without_repos_set_passes_values_to_the_session() {
         let env = test_env();
         let (deps, mux) = deps_for(&env);
         let deps = with_claude_layout(deps);
 
-        let run = invoke(&["scratch", "pad", "--set", "prompt=explore x"], &deps);
+        let run = invoke(&["new", "pad", "--set", "prompt=explore x"], &deps);
 
         assert_eq!(run.code, 0);
         assert_eq!(
@@ -946,11 +983,11 @@ mod tests {
     }
 
     #[test]
-    fn scratch_rejects_a_taken_name() {
+    fn new_without_repos_rejects_a_taken_name() {
         let (_env, deps, _mux) = registered();
         create(&deps, "feat");
 
-        let run = invoke(&["scratch", "feat"], &deps);
+        let run = invoke(&["new", "feat"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("is already used"));
@@ -960,7 +997,7 @@ mod tests {
     fn new_marks_the_session_as_fresh() {
         let (_env, deps, mux) = registered();
 
-        invoke(&["new", "origin", "feat"], &deps);
+        invoke(&["new", "feat", "-r", "origin"], &deps);
 
         assert_eq!(mux.state().values, [Some(HashMap::new())]);
     }
@@ -990,7 +1027,7 @@ mod tests {
         let deps = with_claude_layout(deps);
 
         let run = invoke(
-            &["new", "origin", "feat", "--set", "prompt=explore x"],
+            &["new", "feat", "-r", "origin", "--set", "prompt=explore x"],
             &deps,
         );
 
@@ -1008,7 +1045,7 @@ mod tests {
     fn new_set_rejects_a_key_no_builtin_accepts() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "origin", "feat", "--set", "prompt=x"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin", "--set", "prompt=x"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(
@@ -1021,7 +1058,7 @@ mod tests {
     fn new_set_rejects_a_malformed_assignment() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "origin", "feat", "--set", "prompt"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin", "--set", "prompt"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("--set needs KEY=VALUE"));
@@ -1034,7 +1071,7 @@ mod tests {
 
         let run = invoke(
             &[
-                "new", "origin", "feat", "--set", "prompt=a", "--set", "prompt=b",
+                "new", "feat", "-r", "origin", "--set", "prompt=a", "--set", "prompt=b",
             ],
             &deps,
         );
@@ -1047,7 +1084,7 @@ mod tests {
     fn new_rejects_an_invalid_name() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "origin", "feat~1"], &deps);
+        let run = invoke(&["new", "feat~1", "-r", "origin"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("valid branch name"));
@@ -1153,7 +1190,7 @@ mod tests {
             None,
         )
         .unwrap();
-        invoke(&["scratch", "pad"], &deps);
+        invoke(&["new", "pad"], &deps);
 
         let run = invoke(&["list"], &deps);
 

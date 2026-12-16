@@ -7,9 +7,9 @@ long-lived clones of the same repository nestled in different tmux sessions to
 work in parallel. This worked well for me, but it wasn't exactly elegant. So
 here we are.
 
-`ctx` lets you manage work contexts: each context is a directory of its own
-holding a fresh full checkout on its own local branch, wrapped in a terminal
-multiplexer session with your panes already laid out.
+`ctx` lets you manage work contexts. A context is a directory with a fresh
+full checkout of zero or more repos, all on a local branch named after the
+context, plus a terminal multiplexer session with your panes already laid out.
 
 
 Disclaimer: this is fully vibe-coded.
@@ -58,7 +58,7 @@ You can also use `ctx` as a CLI:
 
 ```sh
 ctx repo add https://github.com/Michael-JB/papaya-nvim.git   # once per repo
-ctx new papaya-nvim my-cool-feature   # fresh checkout + session, jump in
+ctx new my-cool-feature -r papaya-nvim   # fresh checkout + session, jump in
 # ...work, commit, push...
 ctx archive my-cool-feature           # set it aside for later...
 ctx rm my-cool-feature                # ...or tear it down
@@ -71,17 +71,22 @@ More detail:
 ctx list
 
 # Contexts branch off the up-to-date default branch. To base one on another branch:
-ctx new papaya-nvim follow-up -b other-base
+ctx new follow-up -r papaya-nvim@other-base
+
+# A context can span several repos: each is checked out side by side in the
+# context's directory, on a branch named after the context, with its own base:
+ctx new my-cool-feature -r papaya-nvim,dotfiles
+ctx new follow-up -r papaya-nvim@other-base -r dotfiles
 
 # Leave the name out to get a generated one (e.g. holy-tiger); the TUI's new-context
 # prompt pre-fills the same, so enter accepts it and typing replaces it:
-ctx new papaya-nvim
+ctx new -r papaya-nvim
 
 # Re-attach to a context, unarchiving it and recreating its session if needed:
 ctx open my-cool-feature
 
-# Create a scratch context when your context is not scoped to a repo:
-ctx scratch
+# Leave the repos out for a context holding none:
+ctx new my-notes
 
 # Show, set, or clear the default repo for new contexts:
 ctx repo default
@@ -163,7 +168,7 @@ args = "--model opus"      # optional extra flags
 you) can spin off an exploration into its own context:
 
 ```sh
-ctx new myrepo --set prompt="explore the flaky login test"
+ctx new -r myrepo --set prompt="explore the flaky login test"
 ```
 
 Recreating the session later (`ctx open` after a kill or an unarchive)
