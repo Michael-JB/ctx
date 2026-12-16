@@ -1,102 +1,13 @@
-//! Test support: process isolation and repo fixtures for the inline tests.
-//!
-//! Rust tests share the process and run in parallel, so the Python suite's
-//! environment monkeypatching is off the table. Instead, every subprocess
-//! the crate spawns is built through `git::new_command`, which under
-//! `cfg(test)` routes through `apply_test_env`: a process-wide isolated git
-//! config (identity, main as the default branch) plus per-thread extras a
-//! test can push (e.g. a PATH with stub executables).
+//! Test support: repo fixtures for the inline tests.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
+use crate::proc::{EnvGuard, push_env};
+
 use crate::config::Config;
 use crate::git::git_quiet;
-
-static GIT_ISOLATION: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
-
-fn isolated_gitconfig() -> &'static Path {
-    let (_, path) = GIT_ISOLATION.get_or_init(|| {
-        let dir = tempfile::tempdir().expect("create git isolation dir");
-        let path = dir.path().join("gitconfig");
-        std::fs::write(
-            &path,
-            "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
-        )
-        .expect("write isolated gitconfig");
-        (dir, path)
-    });
-    path
-}
-
-thread_local! {
-    static EXTRA_ENV: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Point a spawned command at the isolated git config and the calling
-/// test's extra environment.
-pub fn apply_test_env(cmd: &mut Command) {
-    cmd.env("GIT_CONFIG_GLOBAL", isolated_gitconfig());
-    cmd.env("GIT_CONFIG_SYSTEM", "/dev/null");
-    EXTRA_ENV.with(|extra| {
-        for (key, value) in extra.borrow().iter() {
-            cmd.env(key, value);
-        }
-    });
-}
-
-/// Set an environment variable for commands spawned from this thread,
-/// undone when the guard drops.
-pub fn push_env(key: &str, value: &str) -> EnvGuard {
-    EXTRA_ENV.with(|extra| {
-        extra
-            .borrow_mut()
-            .push((key.to_string(), value.to_string()));
-    });
-    EnvGuard
-}
-
-/// The calling test's value for a variable, if it pushed one (latest wins).
-pub fn get_env(key: &str) -> Option<String> {
-    EXTRA_ENV.with(|extra| {
-        extra
-            .borrow()
-            .iter()
-            .rev()
-            .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
-    })
-}
-
-/// Overlay the calling test's pushed variables onto an environment map.
-pub fn overlay_env(env: &mut std::collections::BTreeMap<String, String>) {
-    EXTRA_ENV.with(|extra| {
-        for (key, value) in extra.borrow().iter() {
-            env.insert(key.clone(), value.clone());
-        }
-    });
-}
-
-/// Carry the calling test's pushed variables into a worker thread's closure.
-pub fn propagate_env<R, F: FnOnce() -> R + Send>(f: F) -> impl FnOnce() -> R + Send {
-    let snapshot: Vec<(String, String)> = EXTRA_ENV.with(|extra| extra.borrow().clone());
-    move || {
-        EXTRA_ENV.with(|extra| *extra.borrow_mut() = snapshot);
-        f()
-    }
-}
-
-pub struct EnvGuard;
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        EXTRA_ENV.with(|extra| {
-            extra.borrow_mut().pop();
-        });
-    }
-}
 
 /// Run git in a fixture, panicking on failure.
 pub fn git(args: &[&str], cwd: &Path) -> String {

@@ -25,9 +25,10 @@ use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
 use crate::dates;
 use crate::errors::{CtxError, Result as CtxResult};
-use crate::git::{carry_env, git_quiet, new_command};
+use crate::git::git_quiet;
 use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::Multiplexer;
+use crate::proc::{carry_env, new_command};
 use crate::{checkout, forge, repos, status};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -573,9 +574,7 @@ pub struct CtxTui {
 }
 
 fn spawn_worker<F: FnOnce() + Send + 'static>(f: F) {
-    #[cfg(test)]
-    let f = crate::testutil::propagate_env(f);
-    std::thread::spawn(f);
+    std::thread::spawn(carry_env(f));
 }
 
 /// Report a removal done as soon as the directories are renamed away, then

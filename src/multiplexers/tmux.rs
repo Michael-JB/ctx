@@ -4,9 +4,9 @@ use std::process::Stdio;
 
 use super::CmdError;
 use crate::contexts::Context;
-use crate::git::new_command;
 use crate::layout::{Node, Pane, SplitDirection, resolve_layout};
-use crate::multiplexer::{Multiplexer, MultiplexerError, env_truthy};
+use crate::multiplexer::{Multiplexer, MultiplexerError};
+use crate::proc::{env_truthy, new_command};
 use crate::shellrun::via_shell;
 
 fn session_name(ctx: &Context) -> String {
@@ -223,7 +223,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::testutil::{push_env, test_env};
+    use crate::proc::push_env;
+    use crate::testutil::test_env;
 
     fn ctx(repo: &str, name: &str) -> Context {
         Context {
@@ -238,10 +239,7 @@ mod tests {
 
     /// A tmux stub that logs every invocation (unit-separated args, one call
     /// per line) and answers -P queries with a fresh pane id.
-    fn stub_tmux(
-        env: &crate::testutil::TestEnv,
-        extra: &str,
-    ) -> (PathBuf, crate::testutil::EnvGuard) {
+    fn stub_tmux(env: &crate::testutil::TestEnv, extra: &str) -> (PathBuf, crate::proc::EnvGuard) {
         let log = env.root().join("tmux.log");
         let script = format!(
             "{{ printf '%s\\037' \"$@\"; printf '\\n'; }} >> {log}\n{extra}\necho \"%$(grep -c '' {log})\"",

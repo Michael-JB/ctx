@@ -9,8 +9,8 @@ use crate::checkout;
 use crate::config::Config;
 use crate::contexts::{self, Context};
 use crate::errors::{Result, msg};
-use crate::git::carry_env;
 use crate::multiplexer::Multiplexer;
+use crate::proc::carry_env;
 use crate::repos;
 
 /// A repo to check out in a context, with an optional base branch for

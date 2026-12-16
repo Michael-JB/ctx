@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use crate::config::{Config, StatusColumn};
 use crate::contexts::{self, Checkout, Context};
 use crate::errors::{Result, msg};
-use crate::git::{carry_env, new_command};
+use crate::proc::{carry_env, new_command};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
