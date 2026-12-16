@@ -312,6 +312,12 @@ enum ChecklistStep {
     Quit,
 }
 
+/// What happens with the ticked repos when the checklist is accepted.
+enum ChecklistPurpose {
+    NewContext,
+    AddTo(Context),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChecklistLine {
     Name,
@@ -323,7 +329,8 @@ enum ChecklistLine {
 
 /// A list of names with checkboxes, and a filter for long lists.
 struct Checklist {
-    title: &'static str,
+    title: String,
+    purpose: ChecklistPurpose,
     items: Vec<(String, bool)>,
     // An index into the names that match the filter.
     cursor: usize,
@@ -332,14 +339,24 @@ struct Checklist {
 }
 
 impl Checklist {
-    fn new(title: &'static str, names: Vec<String>, ticked: &str) -> Checklist {
-        let cursor = names.iter().position(|name| name == ticked).unwrap_or(0);
+    /// A list of `names` with `ticked`, if any, ticked and under the cursor.
+    fn new(
+        title: String,
+        purpose: ChecklistPurpose,
+        names: Vec<String>,
+        ticked: Option<&str>,
+    ) -> Checklist {
+        let cursor = names
+            .iter()
+            .position(|name| Some(name.as_str()) == ticked)
+            .unwrap_or(0);
         Checklist {
             title,
+            purpose,
             items: names
                 .into_iter()
                 .map(|name| {
-                    let checked = name == ticked;
+                    let checked = Some(name.as_str()) == ticked;
                     (name, checked)
                 })
                 .collect(),
@@ -1104,6 +1121,7 @@ impl CtxTui {
             (Panel::Contexts, KeyCode::Char(' ')) if gated => self.action_open(),
             (Panel::Archived, KeyCode::Char(' ')) if gated => self.open_archived(),
             (Panel::Contexts, KeyCode::Char('o')) => self.action_open_pr(),
+            (Panel::Contexts, KeyCode::Char('a')) if gated => self.action_add_repos(),
             (Panel::Contexts, KeyCode::Char('d')) if gated => self.action_archive(),
             (Panel::Contexts, KeyCode::Char('D')) if gated => self.action_delete(),
             (Panel::Contexts, KeyCode::Char('p')) if gated => self.action_archive_stale(),
@@ -1150,7 +1168,12 @@ impl CtxTui {
             },
             Modal::Checklist(mut list) => match list.key(key) {
                 ChecklistStep::Stay => self.modal = Some(Modal::Checklist(list)),
-                ChecklistStep::Accept => self.new_with(list.checked()),
+                ChecklistStep::Accept => {
+                    match std::mem::replace(&mut list.purpose, ChecklistPurpose::NewContext) {
+                        ChecklistPurpose::NewContext => self.new_with(list.checked()),
+                        ChecklistPurpose::AddTo(ctx) => self.add_repos(ctx, list.checked()),
+                    }
+                }
                 ChecklistStep::Cancel => {}
                 ChecklistStep::Quit => self.quit = true,
             },
@@ -1405,10 +1428,59 @@ impl CtxTui {
         };
         let names = self.repo_order.clone();
         self.modal = Some(Modal::Checklist(Checklist::new(
-            "Repos for the new context",
+            "Repos for the new context".to_string(),
+            ChecklistPurpose::NewContext,
             names,
-            &likely,
+            Some(&likely),
         )));
+    }
+
+    fn action_add_repos(&mut self) {
+        let Some(ctx) = self.selected_context() else {
+            return;
+        };
+        let names: Vec<String> = self
+            .repo_order
+            .iter()
+            .filter(|name| ctx.checkouts.iter().all(|checkout| checkout.repo != **name))
+            .cloned()
+            .collect();
+        if names.is_empty() {
+            self.alert(format!("{} already has every registered repo", ctx.name));
+            return;
+        }
+        self.modal = Some(Modal::Checklist(Checklist::new(
+            format!("Repos to add to {}", ctx.name),
+            ChecklistPurpose::AddTo(ctx),
+            names,
+            None,
+        )));
+    }
+
+    /// Check out `repos` in `ctx` in the background. Its session keeps
+    /// running.
+    fn add_repos(&mut self, ctx: Context, repos: Vec<String>) {
+        if repos.is_empty() {
+            return;
+        }
+        let specs: Vec<contexts::RepoSpec> = repos
+            .into_iter()
+            .map(|repo| contexts::RepoSpec { repo, base: None })
+            .collect();
+        self.start_busy(Panel::Contexts);
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        self.workers += 1;
+        spawn_worker(move || {
+            let added = contexts::add_checkouts(&cfg, &ctx, &specs, &contexts::Refreshes::new());
+            let _ = tx.send(Event::Worker(WorkerDone {
+                reload: true,
+                finish_busy: true,
+                alert: added.err().map(|err| err.to_string()),
+                finished: true,
+                ..WorkerDone::default()
+            }));
+        });
     }
 
     /// The new-context checklist was accepted with `repos` ticked.
@@ -2340,6 +2412,7 @@ impl CtxTui {
             Panel::Contexts => &[
                 ("space", "Open"),
                 ("o", "Open PRs"),
+                ("a", "Add repos"),
                 ("d", "Archive"),
                 ("D", "Delete"),
                 ("p", "Archive stale"),
@@ -2731,6 +2804,7 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
         Panel::Contexts => &[
             ("enter / space", "open context"),
             ("o", "open the context's PRs in the browser"),
+            ("a", "add repos to context"),
             ("n", "new context"),
             ("N", "new context from a base branch"),
             ("d", "archive context"),
@@ -3354,7 +3428,12 @@ mod tests {
 
     fn checklist(count: usize) -> Checklist {
         let names = (0..count).map(|index| format!("repo-{index:02}")).collect();
-        Checklist::new("Repos", names, "repo-00")
+        Checklist::new(
+            "Repos".to_string(),
+            ChecklistPurpose::NewContext,
+            names,
+            Some("repo-00"),
+        )
     }
 
     fn press(list: &mut Checklist, codes: &[KeyCode]) {
@@ -3629,6 +3708,42 @@ mod tests {
         assert_eq!(repo_summary(&ctx(&[])), "");
         assert_eq!(repo_summary(&ctx(&["a", "b", "c"])), "a, b, c");
         assert_eq!(repo_summary(&ctx(&["a", "b", "c", "d", "e"])), "a, b +3");
+    }
+
+    #[test]
+    fn a_adds_ticked_repos_to_the_context_under_the_cursor() {
+        let (env, _origin) = registered();
+        let tool = env.make_origin("tool", false);
+        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        create(&env, "origin", "one");
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.key(KeyCode::Char('a'));
+        match &app.modal {
+            Some(Modal::Checklist(list)) => {
+                assert_eq!(list.title, "Repos to add to one");
+                // Only repos that the context does not have are listed, none ticked.
+                assert_eq!(list.items, [("tool".to_string(), false)]);
+            }
+            _ => panic!("expected the repo checklist"),
+        }
+        app.keys(&[KeyCode::Char(' '), KeyCode::Enter]);
+        app.drain_idle();
+
+        let ctx = contexts::find_context(&env.cfg, "one").unwrap();
+        assert_eq!(ctx.repos(), "origin, tool");
+        assert_eq!(app.contexts.row_count(), 2);
+    }
+
+    #[test]
+    fn a_on_a_context_holding_every_repo_says_so() {
+        let (env, _origin) = registered();
+        create(&env, "origin", "one");
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.key(KeyCode::Char('a'));
+
+        assert!(matches!(app.modal, Some(Modal::Alert { .. })));
     }
 
     #[test]
