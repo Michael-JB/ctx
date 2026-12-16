@@ -16,6 +16,11 @@ To work on several repos in one context, list them. Each is cloned to
 
     ctx new <name> -r <repo>,<repo> --detach
 
+To add a repo to an existing context (it is cloned to `<context>/<repo>`,
+and the session keeps running):
+
+    ctx add <name> <repo>
+
 - Without `--detach` the command switches the user's terminal to the new
   session; keep it unless the user asks to jump straight in.
 - Report the name so the user can jump in with `ctx open <name>`.
