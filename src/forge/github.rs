@@ -2,7 +2,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::Forge;
-use crate::errors::msg;
 use crate::proc::{first_line, new_command};
 
 pub struct GitHub;
@@ -19,7 +18,7 @@ impl Forge for GitHub {
         branch: &str,
         timeout: Duration,
     ) -> Option<String> {
-        let (owner, repo) = owner_and_repo(remote_url).ok()?;
+        let (owner, repo) = owner_and_repo(remote_url)?;
         let mut cmd = new_command("gh");
         cmd.current_dir(dir).args([
             "api",
@@ -41,15 +40,15 @@ impl Forge for GitHub {
 }
 
 /// The (owner, repo) of a git remote URL, tolerating ssh/https/scp forms.
-fn owner_and_repo(url: &str) -> crate::errors::Result<(String, String)> {
+fn owner_and_repo(url: &str) -> Option<(String, String)> {
     let trimmed = url.strip_suffix(".git").unwrap_or(url).replace(':', "/");
     let mut parts = trimmed.rsplitn(3, '/');
     let repo = parts.next().unwrap_or_default();
     let owner = parts.next().unwrap_or_default();
     if parts.next().is_none() || owner.is_empty() || repo.is_empty() {
-        return msg(format!("cannot parse owner/repo from remote URL '{url}'"));
+        return None;
     }
-    Ok((owner.to_string(), repo.to_string()))
+    Some((owner.to_string(), repo.to_string()))
 }
 
 const GITHUB_QUERY: &str = "
@@ -133,8 +132,6 @@ mod tests {
 
     #[test]
     fn owner_and_repo_rejects_unparseable_urls() {
-        let err = owner_and_repo("nonsense").expect_err("must reject");
-
-        assert!(err.to_string().contains("cannot parse"));
+        assert_eq!(owner_and_repo("nonsense"), None);
     }
 }
