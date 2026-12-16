@@ -222,7 +222,7 @@ fn create_and_open(
     if session.detach {
         lifecycle.start(&ctx, lifecycle::Launch::Fresh(&values))?;
     } else {
-        lifecycle.open(&ctx, lifecycle::Launch::Fresh(&values))?;
+        lifecycle.open(&ctx, lifecycle::Launch::Fresh(&values), || {})?;
     }
     Ok(())
 }
@@ -246,14 +246,9 @@ fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
 
 fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
-    // Unarchive here, to print before opening: an attach only returns
-    // when the user detaches.
-    if contexts::is_archived(&ctx) {
-        contexts::unarchive_context(&ctx)?;
-        writeln!(io.out, "unarchived {}", ctx.name)?;
-    }
-    deps.lifecycle().open(&ctx, lifecycle::Launch::Resume)?;
-    Ok(())
+    deps.lifecycle().open(&ctx, lifecycle::Launch::Resume, || {
+        let _ = writeln!(io.out, "unarchived {}", ctx.name);
+    })
 }
 
 type ListRow<'a> = (&'a contexts::Context, Option<&'a contexts::Checkout>);
@@ -478,7 +473,8 @@ fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Res
     match request {
         Some(crate::tui::Request::Open { name }) => {
             let ctx = contexts::find_any(&deps.cfg, &name)?;
-            deps.lifecycle().open(&ctx, lifecycle::Launch::Resume)?;
+            deps.lifecycle()
+                .open(&ctx, lifecycle::Launch::Resume, || {})?;
         }
         Some(crate::tui::Request::New { repos, name }) => {
             create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
