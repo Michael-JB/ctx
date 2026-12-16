@@ -282,7 +282,6 @@ fn update_cell(rows: &mut [TableRow], key: &str, column: usize, cell: CellValue)
 
 enum PromptKind {
     NewName { repos: Vec<String> },
-    NewBase { repo: String, name: String },
     AddRepo,
     AddRepoName { url: String },
     // The clone of `url` (which names the user) needs a password.
@@ -1098,7 +1097,6 @@ impl CtxTui {
             }
             KeyCode::Char('/') => self.action_filter(),
             KeyCode::Char('n') if self.allow_mutation() => self.action_new(),
-            KeyCode::Char('N') if self.allow_mutation() => self.action_new_from_base(),
             KeyCode::Enter => self.action_select(),
             _ => self.handle_panel_key(key),
         }
@@ -1111,7 +1109,7 @@ impl CtxTui {
         }
         match self.panel {
             Panel::Contexts => self.action_open(),
-            Panel::Repos => self.action_new(),
+            Panel::Repos => {}
             Panel::Archived => self.open_archived(),
         }
     }
@@ -1385,29 +1383,6 @@ impl CtxTui {
         }
     }
 
-    /// The repos a new context most likely wants: the hovered repo on the
-    /// repos panel, else the defaults.
-    ///
-    /// With no defaults set, fall back to the hovered row's repo.
-    fn repos_for_new(&mut self) -> Vec<String> {
-        let hovered_repo = |app: &Self| app.repos.selected_key().map(str::to_string);
-        if self.panel == Panel::Repos {
-            return hovered_repo(self).into_iter().collect();
-        }
-        let defaults = repos::default_repos(&self.cfg);
-        if !defaults.is_empty() {
-            return defaults;
-        }
-        let hovered = match self.panel {
-            Panel::Contexts => self.selected_context(),
-            _ => self.selected_archived(),
-        };
-        if let Some(checkout) = hovered.and_then(|ctx| ctx.checkouts.into_iter().next()) {
-            return vec![checkout.repo];
-        }
-        hovered_repo(self).into_iter().collect()
-    }
-
     fn name_prompt(&mut self, repos: Vec<String>) {
         let value = contexts::random_name(&self.cfg).unwrap_or_default();
         let title = if repos.is_empty() {
@@ -1425,7 +1400,7 @@ impl CtxTui {
     }
 
     fn action_new(&mut self) {
-        let likely = self.repos_for_new();
+        let likely = repos::default_repos(&self.cfg);
         let names = self.repo_order.clone();
         if names.is_empty() {
             // No repos are registered, so the context is created without repos.
@@ -1525,21 +1500,6 @@ impl CtxTui {
         });
     }
 
-    fn action_new_from_base(&mut self) {
-        // The base prompt follows once the name is submitted.
-        // A base is one repo's: of several likely ones, the first.
-        let Some(repo) = self.repos_for_new().into_iter().next() else {
-            return self.alert("no repos registered; press a to add one");
-        };
-        self.name_prompt(vec![repo.clone()]);
-        if let Some(Modal::Prompt { kind, .. }) = &mut self.modal {
-            *kind = PromptKind::NewBase {
-                repo,
-                name: String::new(),
-            };
-        }
-    }
-
     fn submit_prompt(&mut self, kind: PromptKind, value: String) {
         match kind {
             PromptKind::NewName { repos } => {
@@ -1548,24 +1508,6 @@ impl CtxTui {
                     .map(|repo| contexts::RepoSpec { repo, base: None })
                     .collect();
                 self.create(specs, value)
-            }
-            PromptKind::NewBase { repo, name } if name.is_empty() => {
-                // The first prompt of the from-base flow gathered the name;
-                // now ask for the base branch.
-                self.modal = Some(Modal::Prompt {
-                    title: format!("Base branch for {value}"),
-                    placeholder: "branch",
-                    input: Input::default(),
-                    replace_on_type: false,
-                    kind: PromptKind::NewBase { repo, name: value },
-                });
-            }
-            PromptKind::NewBase { repo, name } => {
-                let spec = contexts::RepoSpec {
-                    repo,
-                    base: Some(value),
-                };
-                self.create(vec![spec], name)
             }
             PromptKind::Rename { ctx } => {
                 // Accepting the old name unchanged is a cancel.
@@ -2811,15 +2753,13 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
             ("o", "open the context's PRs in the browser"),
             ("a", "add repos to context"),
             ("n", "new context"),
-            ("N", "new context from a base branch"),
             ("d", "archive context"),
             ("D", "permanently delete context"),
             ("p", "archive all stale (dimmed) contexts"),
             ("r", "rename context"),
         ],
         Panel::Repos => &[
-            ("enter / n", "new context"),
-            ("N", "new context from a base branch"),
+            ("n", "new context"),
             ("a", "add repo"),
             ("*", "toggle as a default repo"),
             ("d", "remove repo"),
@@ -2828,7 +2768,6 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
             ("enter / space", "unarchive and open context"),
             ("u", "unarchive context"),
             ("n", "new context"),
-            ("N", "new context from a base branch"),
             ("d / D", "permanently delete context"),
             ("r", "rename context"),
             ("e", "empty the archive"),
@@ -3362,27 +3301,6 @@ mod tests {
     }
 
     #[test]
-    fn new_asks_which_repos_with_the_likely_one_ticked() {
-        let env = two_registered();
-        let mut app = app(&env.cfg, TestMux::stub());
-        app.panel = Panel::Repos;
-        app.key(KeyCode::Char('j'));
-
-        app.key(KeyCode::Char('n'));
-
-        match &app.modal {
-            Some(Modal::Checklist(list)) => {
-                assert_eq!(
-                    list.items,
-                    [("origin".to_string(), false), ("tool".to_string(), true)]
-                );
-                assert_eq!(list.cursor, 1);
-            }
-            _ => panic!("expected the repo checklist"),
-        }
-    }
-
-    #[test]
     fn new_ticks_every_default_repo() {
         let env = two_registered();
         repos::set_default_repos(&env.cfg, &["origin".to_string(), "tool".to_string()]).unwrap();
@@ -3415,8 +3333,12 @@ mod tests {
         let mut app = app(&env.cfg, TestMux::stub());
         app.panel = Panel::Repos;
 
-        // origin is ticked already; move to tool and tick it too.
-        app.keys(&[KeyCode::Char('n'), KeyCode::Char('j'), KeyCode::Char(' ')]);
+        app.keys(&[
+            KeyCode::Char('n'),
+            KeyCode::Char(' '),
+            KeyCode::Char('j'),
+            KeyCode::Char(' '),
+        ]);
         app.key(KeyCode::Enter);
         let name = match &app.modal {
             Some(Modal::Prompt { title, input, .. }) => {
@@ -3433,11 +3355,11 @@ mod tests {
     }
 
     #[test]
-    fn unticking_every_repo_makes_a_context_holding_none() {
+    fn accepting_with_nothing_ticked_makes_a_context_holding_no_repo() {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.keys(&[KeyCode::Char('n'), KeyCode::Char(' '), KeyCode::Enter]);
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
 
         match &app.modal {
             Some(Modal::Prompt { title, .. }) => assert_eq!(title, "New context"),
@@ -3561,8 +3483,20 @@ mod tests {
         }
     }
 
+    fn ticked(app: &CtxTui) -> Vec<String> {
+        match &app.modal {
+            Some(Modal::Checklist(list)) => list
+                .items
+                .iter()
+                .filter(|(_, checked)| *checked)
+                .map(|(name, _)| name.clone())
+                .collect(),
+            _ => panic!("expected the repo checklist"),
+        }
+    }
+
     #[test]
-    fn new_context_uses_the_default_repo_off_the_repos_panel() {
+    fn new_ticks_the_default_repos_whatever_the_panel() {
         let (env, _origin) = registered();
         let other = env.make_origin("other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
@@ -3570,18 +3504,34 @@ mod tests {
         repos::set_default_repos(&env.cfg, &["other".to_string()]).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        assert_eq!(
-            app.repos_for_new(),
-            ["other"],
-            "contexts panel must use the default"
-        );
+        app.key(KeyCode::Char('n'));
+        assert_eq!(ticked(&app), ["other"]);
+        app.key(KeyCode::Esc);
         app.panel = Panel::Repos;
-        app.key(KeyCode::Char('j'));
-        assert_eq!(
-            app.repos_for_new(),
-            ["origin"],
-            "repos panel must use the hovered repo"
-        );
+        app.keys(&[KeyCode::Char('j'), KeyCode::Char('n')]);
+        assert_eq!(ticked(&app), ["other"]);
+    }
+
+    #[test]
+    fn new_without_default_repos_ticks_nothing() {
+        let (env, _origin) = registered();
+        create(&env, "origin", "one");
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.key(KeyCode::Char('n'));
+
+        assert!(ticked(&app).is_empty());
+    }
+
+    #[test]
+    fn enter_on_the_repos_panel_creates_nothing() {
+        let (env, _origin) = registered();
+        let mut app = app(&env.cfg, TestMux::stub());
+        app.panel = Panel::Repos;
+
+        app.key(KeyCode::Enter);
+
+        assert!(app.modal.is_none());
     }
 
     #[test]
@@ -3979,7 +3929,7 @@ mod tests {
         commit_file(&origin, "new.txt", "x\n");
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
+        app.keys(&[KeyCode::Char('n'), KeyCode::Char(' '), KeyCode::Enter]);
         app.drain_idle();
 
         let mirror = repos::repo_path(&env.cfg, "origin");
@@ -4019,7 +3969,7 @@ mod tests {
         app.prefetch.insert("origin".to_string(), refresh.clone());
 
         // The prompt reuses the pending refresh, which then fails mid-typing.
-        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
+        app.keys(&[KeyCode::Char('n'), KeyCode::Char(' '), KeyCode::Enter]);
         refresh.finish(crate::errors::msg("fetch failed"));
         app.keys(&[KeyCode::Backspace, KeyCode::Char('o'), KeyCode::Enter]);
         app.drain_idle();
