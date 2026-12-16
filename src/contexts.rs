@@ -39,7 +39,7 @@ impl Context {
 // Directories are renamed to this suffix before removal, so an interrupted
 // delete leaves a marked corpse rather than a live-looking, half-gutted
 // context. `sweep_deleting` finishes such leftovers.
-const DELETING_SUFFIX: &str = ".deleting";
+pub(crate) const DELETING_SUFFIX: &str = ".deleting";
 
 pub fn context_path(cfg: &Config, name: &str) -> PathBuf {
     cfg.contexts_dir.join(name)
@@ -253,8 +253,10 @@ fn check_name(name: &str, branch: &str) -> Result<()> {
             "context name '{name}' must be a single path component"
         ));
     }
-    if name.starts_with('-') {
-        return msg(format!("context name '{name}' must not start with '-'"));
+    if name.starts_with('-') || name.starts_with('.') {
+        return msg(format!(
+            "context name '{name}' must not start with '-' or '.'"
+        ));
     }
     if name.ends_with(DELETING_SUFFIX) {
         return msg(format!(
@@ -792,16 +794,17 @@ mod tests {
     fn create_rejects_an_option_like_name() {
         let (env, _origin) = registered();
 
-        let err = create_context(&env.cfg, "origin", "-feat", None).expect_err("must reject");
-
-        assert!(err.to_string().contains("must not start with '-'"));
+        for name in ["-feat", ".hidden"] {
+            let err = create_context(&env.cfg, "origin", name, None).expect_err("must reject");
+            assert!(err.to_string().contains("must not start with '-' or '.'"));
+        }
     }
 
     #[test]
     fn create_rejects_names_unfit_for_branches() {
         let (env, _origin) = registered();
 
-        for name in ["feat~1", "a..b", "what?", ".hidden", "feat.lock"] {
+        for name in ["feat~1", "a..b", "what?", "feat.lock"] {
             let err = create_context(&env.cfg, "origin", name, None).expect_err("must reject");
             assert!(err.to_string().contains("valid branch name"));
         }
