@@ -1,11 +1,31 @@
 use std::path::Path;
 use std::process::Stdio;
 
-use super::{CmdError, session_name};
+use super::session_name;
 use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
 use crate::multiplexer::{Pane, Panes, SplitDirection};
 use crate::proc::{env_truthy, new_command};
 use crate::shellrun::via_shell;
+
+/// A failed tmux call, kept structured so its error text can be matched
+/// on before it is folded into a message.
+#[derive(Debug)]
+struct CmdError {
+    argv: Vec<String>,
+    stderr: String,
+}
+
+impl From<CmdError> for MultiplexerError {
+    fn from(err: CmdError) -> MultiplexerError {
+        let detail = err.stderr.trim();
+        let message = format!("command failed ({})", err.argv.join(" "));
+        MultiplexerError(if detail.is_empty() {
+            message
+        } else {
+            format!("{message}: {detail}")
+        })
+    }
+}
 
 fn tmux(args: &[&str]) -> Result<String, CmdError> {
     let argv = || {
