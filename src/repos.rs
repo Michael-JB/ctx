@@ -139,6 +139,11 @@ fn check_repo_name(name: &str) -> Result<()> {
     if name.chars().all(|ch| ch == '.') || name == ".git" || name == ".ctx" {
         return msg(format!("repo name '{name}' is not a usable directory name"));
     }
+    // Directories with this suffix are contexts that are being deleted.
+    let deleting = crate::contexts::DELETING_SUFFIX;
+    if name.ends_with(deleting) {
+        return msg(format!("repo name '{name}' must not end with '{deleting}'"));
+    }
     Ok(())
 }
 
@@ -464,6 +469,9 @@ mod tests {
                 add_repo(&env.cfg, &origin.to_string_lossy(), Some(name)).expect_err("must reject");
             assert!(err.to_string().contains("not a usable"), "{name}");
         }
+        let err = add_repo(&env.cfg, &origin.to_string_lossy(), Some("x.deleting"))
+            .expect_err("must reject");
+        assert!(err.to_string().contains("must not end with"));
         assert!(repo_names(&env.cfg).is_empty());
         assert!(!env.cfg.contexts_dir.exists());
     }

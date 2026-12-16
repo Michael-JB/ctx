@@ -100,6 +100,8 @@ enum Commands {
     Prune,
     /// Rename a context, archived or not.
     Rename { name: String, new_name: String },
+    /// Move contexts from the directory layout used before 3.0 to the current one.
+    Migrate,
     /// Manage contexts and repos interactively.
     Tui {
         /// Exit the TUI after opening a context.
@@ -415,6 +417,22 @@ fn cmd_rename(deps: &Deps, io: &mut Io, name: &str, new_name: &str) -> Result<()
     Ok(())
 }
 
+fn cmd_migrate(deps: &Deps, io: &mut Io) -> Result<i32> {
+    let outcome = crate::migrate::migrate(&deps.cfg)?;
+    writeln!(io.out, "migrated {} context(s)", outcome.migrated.len())?;
+    for kept in &outcome.leftovers {
+        writeln!(
+            io.out,
+            "moved the remaining files of an old repo directory to {}",
+            kept.display()
+        )?;
+    }
+    for failure in &outcome.failed {
+        writeln!(io.err, "error: {failure}")?;
+    }
+    Ok(if outcome.failed.is_empty() { 0 } else { 1 })
+}
+
 fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
     // When the multiplexer can open sessions in place (e.g. inside tmux),
     // the TUI handles everything itself and exits with no request. The
@@ -512,7 +530,20 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
         },
         Some(command) => command,
     };
+    // Commands that read or write contexts must not run while some contexts
+    // still use the old directory layout.
+    // XXX: Remove in 4.0, with the migration.
+    let reads_contexts = !matches!(
+        command,
+        Commands::Migrate | Commands::AgentDocs | Commands::Changelog | Commands::Builtin(_)
+    );
+    if reads_contexts && crate::migrate::pending(&deps.cfg) {
+        return msg(
+            "some contexts use the directory layout from before ctx 3.0; run `ctx migrate`",
+        );
+    }
     match command {
+        Commands::Migrate => return cmd_migrate(deps, io),
         Commands::New {
             repo,
             name,
@@ -773,6 +804,25 @@ mod tests {
         assert_eq!(run.code, 0);
         assert!(run.out.starts_with("# Changelog"));
         assert!(run.out.contains("## [0"));
+    }
+
+    #[test]
+    fn commands_wait_for_contexts_from_the_earlier_layout_to_migrate() {
+        let (env, deps, _mux) = registered();
+        let old = env.cfg.contexts_dir.join("origin").join("feat");
+        crate::checkout::clone(&env.cfg, "origin", &old, "feat", None, None).unwrap();
+
+        let run = invoke(&["list"], &deps);
+        assert_eq!(run.code, 1);
+        assert!(run.err.contains("ctx migrate"));
+
+        let run = invoke(&["migrate"], &deps);
+        assert_eq!(run.code, 0);
+        assert!(run.out.contains("migrated 1 context(s)"));
+
+        let run = invoke(&["list"], &deps);
+        assert_eq!(run.code, 0);
+        assert!(run.out.contains("feat"));
     }
 
     #[test]
