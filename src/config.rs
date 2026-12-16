@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 use crate::layout::{LayoutError, Node, coerce_string, default_layout, parse_layout};
-use crate::multiplexer::MultiplexerKind;
+use crate::multiplexers::MultiplexerKind;
 use crate::proc::{home, user_home};
 
 fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
