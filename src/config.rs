@@ -102,7 +102,39 @@ fn config_err<T>(message: impl Into<String>) -> Result<T, ConfigError> {
     Err(ConfigError::Config(message.into()))
 }
 
-pub const BUILTIN_STATUS: &[&str] = &["agent", "github"];
+/// A status that ctx reads itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusBuiltin {
+    Agent,
+    GitHub,
+}
+
+impl StatusBuiltin {
+    const ALL: &[(&str, StatusBuiltin)] = &[
+        ("agent", StatusBuiltin::Agent),
+        ("github", StatusBuiltin::GitHub),
+    ];
+
+    pub fn parse(raw: &str) -> Option<StatusBuiltin> {
+        Self::ALL
+            .iter()
+            .find(|(name, _)| *name == raw)
+            .map(|(_, builtin)| *builtin)
+    }
+
+    pub fn names() -> String {
+        let names: Vec<&str> = Self::ALL.iter().map(|(name, _)| *name).collect();
+        names.join(", ")
+    }
+}
+
+/// What fills a status column.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StatusSource {
+    /// A shell command, run in the checkout.
+    Command(String),
+    Builtin(StatusBuiltin),
+}
 
 /// A named status column in listings, filled by a command or a built-in.
 ///
@@ -111,8 +143,7 @@ pub const BUILTIN_STATUS: &[&str] = &["agent", "github"];
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatusColumn {
     pub name: String,
-    pub command: Option<String>,
-    pub builtin: Option<String>,
+    pub source: StatusSource,
     pub interval: Option<f64>,
 }
 
@@ -297,18 +328,22 @@ fn parse_status(data: &Value) -> Result<Vec<StatusColumn>, ConfigError> {
             Value::Table(table) if table.contains_key("name") => table,
             _ => return config_err("each [[status]] needs a name"),
         };
-        if entry.contains_key("command") == entry.contains_key("builtin") {
-            return config_err("each [[status]] needs either a command or a builtin");
-        }
-        let builtin = entry.get("builtin").map(coerce_string);
-        if let Some(builtin) = &builtin
-            && !BUILTIN_STATUS.contains(&builtin.as_str())
-        {
-            return config_err(format!(
-                "unknown status builtin '{builtin}' (supported: {})",
-                BUILTIN_STATUS.join(", ")
-            ));
-        }
+        let source = match (entry.get("command"), entry.get("builtin")) {
+            (Some(command), None) => StatusSource::Command(coerce_string(command)),
+            (None, Some(builtin)) => {
+                let raw = coerce_string(builtin);
+                match StatusBuiltin::parse(&raw) {
+                    Some(builtin) => StatusSource::Builtin(builtin),
+                    None => {
+                        return config_err(format!(
+                            "unknown status builtin '{raw}' (supported: {})",
+                            StatusBuiltin::names()
+                        ));
+                    }
+                }
+            }
+            _ => return config_err("each [[status]] needs either a command or a builtin"),
+        };
         let interval = match entry.get("interval") {
             None => None,
             Some(Value::Integer(seconds)) if *seconds >= 0 => Some(*seconds as f64),
@@ -319,8 +354,7 @@ fn parse_status(data: &Value) -> Result<Vec<StatusColumn>, ConfigError> {
         };
         columns.push(StatusColumn {
             name: coerce_string(&entry["name"]),
-            command: entry.get("command").map(coerce_string),
-            builtin,
+            source,
             interval,
         });
     }
@@ -391,10 +425,14 @@ mod tests {
         builtin: Option<&str>,
         interval: Option<f64>,
     ) -> StatusColumn {
+        let source = match (command, builtin) {
+            (Some(command), None) => StatusSource::Command(command.to_string()),
+            (None, Some(builtin)) => StatusSource::Builtin(StatusBuiltin::parse(builtin).unwrap()),
+            _ => panic!("a column has a command or a builtin"),
+        };
         StatusColumn {
             name: name.to_string(),
-            command: command.map(str::to_string),
-            builtin: builtin.map(str::to_string),
+            source,
             interval,
         }
     }

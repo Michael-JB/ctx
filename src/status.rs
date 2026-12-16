@@ -4,7 +4,7 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-use crate::config::{Config, StatusColumn};
+use crate::config::{Config, StatusBuiltin, StatusColumn, StatusSource};
 use crate::contexts::{self, Checkout, Context};
 use crate::forge;
 use crate::proc::{carry_env, new_command};
@@ -140,8 +140,8 @@ pub fn pr_status(target: Target) -> Option<String> {
 
 // Compact display forms per built-in; colour still keys on the status word.
 // Nerd-font glyphs by default, plain Unicode with nerd_font = false.
-fn builtin_icon(builtin: &str, word: &str, nerd_font: bool) -> Option<&'static str> {
-    if builtin != "github" {
+fn builtin_icon(builtin: StatusBuiltin, word: &str, nerd_font: bool) -> Option<&'static str> {
+    if builtin != StatusBuiltin::GitHub {
         return None;
     }
     if nerd_font {
@@ -178,11 +178,11 @@ pub fn cell_icon(column: &StatusColumn, cell: &str, nerd_font: bool) -> String {
         Some((word, rest)) => (word, rest),
         None => (cell, ""),
     };
-    let display = column
-        .builtin
-        .as_deref()
-        .and_then(|builtin| builtin_icon(builtin, word, nerd_font))
-        .unwrap_or(word);
+    let display = match &column.source {
+        StatusSource::Builtin(builtin) => builtin_icon(*builtin, word, nerd_font),
+        StatusSource::Command(_) => None,
+    }
+    .unwrap_or(word);
     if rest.is_empty() {
         display.to_string()
     } else {
@@ -229,8 +229,8 @@ pub fn refresh_interval(column: &StatusColumn) -> f64 {
     // Default refresh interval per built-in: how often a caller should re-run
     // the provider. Keeps the GitHub built-in well inside API rate limits when
     // the caller polls every couple of seconds. 0 means every ask.
-    match column.builtin.as_deref() {
-        Some("github") => 30.0,
+    match column.source {
+        StatusSource::Builtin(StatusBuiltin::GitHub) => 30.0,
         _ => 0.0,
     }
 }
@@ -238,7 +238,7 @@ pub fn refresh_interval(column: &StatusColumn) -> f64 {
 /// Whether a column has one value per context (true) or one value per
 /// checkout (false).
 pub fn context_scoped(column: &StatusColumn) -> bool {
-    column.builtin.as_deref() == Some("agent")
+    column.source == StatusSource::Builtin(StatusBuiltin::Agent)
 }
 
 /// A column's value for a context and one of its checkouts. A
@@ -255,13 +255,10 @@ pub fn column_status(
         ctx,
         checkout: checkout?,
     };
-    if let Some(command) = &column.command {
-        return command_status(target, command);
-    }
-    // parse_status guarantees command xor builtin.
-    match column.builtin.as_deref().expect("column has a builtin") {
-        "github" => pr_status(target),
-        other => unreachable!("unknown status builtin '{other}' survived config parsing"),
+    match &column.source {
+        StatusSource::Command(command) => command_status(target, command),
+        StatusSource::Builtin(StatusBuiltin::GitHub) => pr_status(target),
+        StatusSource::Builtin(StatusBuiltin::Agent) => agent_status(ctx),
     }
 }
 
@@ -333,7 +330,6 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::config;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::{commit_file, origin_repo};
     use crate::proc::fake_cli;
@@ -361,10 +357,14 @@ mod tests {
         builtin: Option<&str>,
         interval: Option<f64>,
     ) -> StatusColumn {
+        let source = match (command, builtin) {
+            (Some(command), None) => StatusSource::Command(command.to_string()),
+            (None, Some(builtin)) => StatusSource::Builtin(StatusBuiltin::parse(builtin).unwrap()),
+            _ => panic!("a column has a command or a builtin"),
+        };
         StatusColumn {
             name: name.to_string(),
-            command: command.map(str::to_string),
-            builtin: builtin.map(str::to_string),
+            source,
             interval,
         }
     }
@@ -378,21 +378,6 @@ mod tests {
                 .set_modified(when),
         )
         .unwrap();
-    }
-
-    #[test]
-    fn every_allowlisted_builtin_dispatches() {
-        // column_status panics on a builtin the allowlist admits but the
-        // dispatch below doesn't know; probe each against a real checkout.
-        let (_env, ctx) = context();
-
-        for builtin in config::BUILTIN_STATUS {
-            column_status(
-                &ctx,
-                ctx.checkouts.first(),
-                &column(builtin, None, Some(builtin), None),
-            );
-        }
     }
 
     #[test]

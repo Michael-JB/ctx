@@ -1948,8 +1948,7 @@ mod tests {
         let mut cfg = env.cfg.clone();
         cfg.status = vec![StatusColumn {
             name: "slow".to_string(),
-            command: Some("sleep 0.5; echo hi".to_string()),
-            builtin: None,
+            source: crate::config::StatusSource::Command("sleep 0.5; echo hi".to_string()),
             interval: None,
         }];
         cfg
@@ -2784,8 +2783,7 @@ mod tests {
         let mut cfg = env.cfg.clone();
         cfg.status = vec![crate::config::StatusColumn {
             name: "agent".to_string(),
-            command: None,
-            builtin: Some("agent".to_string()),
+            source: crate::config::StatusSource::Builtin(crate::config::StatusBuiltin::Agent),
             interval: None,
         }];
         let mut app = app(&cfg, FakeMux::default());
