@@ -92,11 +92,12 @@ fn unnamed(cfg: &Config) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Store the directory's name as the name of every context that has none.
-/// This step completes a context's migration.
+/// Store the directory's name, slugged like every context name, as the
+/// name of every context that has none. This step completes a context's
+/// migration.
 fn name_contexts(cfg: &Config, outcome: &mut Outcome) -> Result<()> {
     for dir in unnamed(cfg) {
-        let context = name(&dir);
+        let context = contexts::slug(&name(&dir));
         if contexts::find_any(cfg, &context).is_ok() {
             outcome.failed.push(format!(
                 "{context}: not migrated because the name is used; rename the directory '{}', then run `ctx migrate` again",
@@ -356,6 +357,20 @@ mod tests {
         assert!(contexts::find_context(&env.cfg, "feat").is_ok());
         assert!(contexts::find_archived(&env.cfg, "feat-old").is_ok());
         assert!(!pending(&env.cfg));
+    }
+
+    #[test]
+    fn two_directories_with_one_slug_do_not_get_the_same_name() {
+        let env = registered();
+        for dir in ["two words", "two-words"] {
+            std::fs::create_dir_all(contexts::meta_dir(&env.cfg.contexts_dir.join(dir))).unwrap();
+        }
+
+        let outcome = migrate(&env.cfg).unwrap();
+
+        assert_eq!(outcome.migrated, ["two-words"]);
+        assert_eq!(outcome.failed.len(), 1, "{:?}", outcome.failed);
+        assert!(pending(&env.cfg));
     }
 
     #[test]
