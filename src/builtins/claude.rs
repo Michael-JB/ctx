@@ -200,4 +200,72 @@ mod tests {
             format!("sh -c '{LAUNCH} --continue --add-dir /w/feat/api'")
         );
     }
+
+    fn run(args: &[&str], place: Option<&Place>, input: &str) -> Vec<Option<String>> {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        let statuses = std::cell::RefCell::new(Vec::new());
+        Claude
+            .run(Call {
+                args: &args,
+                cwd: Path::new("/elsewhere"),
+                place,
+                input: &mut input.as_bytes(),
+                set_status: &|state| statuses.borrow_mut().push(state.map(str::to_string)),
+            })
+            .unwrap();
+        statuses.into_inner()
+    }
+
+    #[test]
+    fn status_hook_reports_the_state_of_the_event_on_stdin() {
+        assert_eq!(
+            run(&["status-hook"], None, r#"{"hook_event_name": "Stop"}"#),
+            [Some("idle".to_string())]
+        );
+        assert_eq!(
+            run(
+                &["status-hook"],
+                None,
+                r#"{"hook_event_name": "SessionEnd"}"#
+            ),
+            [None]
+        );
+        assert_eq!(run(&["status-hook"], None, "not json"), []);
+    }
+
+    #[test]
+    fn trust_records_the_context_s_directory_and_checkouts() {
+        let dir = tempfile::tempdir().unwrap();
+        let _config_dir = crate::proc::push_env("CLAUDE_CONFIG_DIR", &dir.path().to_string_lossy());
+
+        run(&["trust"], Some(&place(&["api"])), "");
+
+        let config = std::fs::read_to_string(dir.path().join(".claude.json")).unwrap();
+        assert!(config.contains("\"/w/feat\"") && config.contains("\"/w/feat/api\""));
+        assert!(!config.contains("/elsewhere"));
+    }
+
+    #[test]
+    fn trust_outside_a_context_records_the_current_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let _config_dir = crate::proc::push_env("CLAUDE_CONFIG_DIR", &dir.path().to_string_lossy());
+
+        run(&["trust"], None, "");
+
+        let config = std::fs::read_to_string(dir.path().join(".claude.json")).unwrap();
+        assert!(config.contains("\"/elsewhere\""));
+    }
+
+    #[test]
+    fn an_unknown_command_is_an_error() {
+        let result = Claude.run(Call {
+            args: &["nope".to_string()],
+            cwd: Path::new("/"),
+            place: None,
+            input: &mut "".as_bytes(),
+            set_status: &|_| {},
+        });
+
+        assert!(result.is_err());
+    }
 }
