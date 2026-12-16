@@ -259,7 +259,10 @@ impl Multiplexer for ZellijMultiplexer {
         }
         let layout_file = self.write_layout_file(ctx, values)?;
         let mut cmd = std::process::Command::new("zellij");
-        cmd.env_clear().envs(env_without_zellij());
+        cmd.env_clear().envs(env_without_zellij()).env(
+            crate::envfile::SESSION_VARIABLE,
+            crate::envfile::context_file(&ctx.path),
+        );
         cmd.args([
             "--layout",
             &layout_file,
@@ -281,19 +284,14 @@ impl Multiplexer for ZellijMultiplexer {
         let exists = live_or_clear(&session)?;
         if env_truthy("ZELLIJ") {
             // A nested `zellij attach` cannot run inside a session, so re-point
-            // the already-attached client instead (zellij >= 0.44). The layout
-            // only takes effect when the target session doesn't exist yet.
-            let mut args = vec![
-                "action".to_string(),
-                "switch-session".to_string(),
-                session.clone(),
-            ];
+            // the already-attached client instead (zellij >= 0.44). Create a
+            // missing session first: a session created by the switch would not
+            // get its environment variables.
             if !exists {
-                args.push("--layout".to_string());
-                args.push(self.write_layout_file(ctx, values)?);
+                self.create(ctx, values)?;
             }
             let mut cmd = new_command("zellij");
-            cmd.args(&args);
+            cmd.args(["action", "switch-session", &session]);
             return run_zellij(cmd, format!("zellij could not switch to '{session}'"));
         }
         let err = if exists {
@@ -301,6 +299,10 @@ impl Multiplexer for ZellijMultiplexer {
         } else {
             let layout_file = self.write_layout_file(ctx, values)?;
             new_command("zellij")
+                .env(
+                    crate::envfile::SESSION_VARIABLE,
+                    crate::envfile::context_file(&ctx.path),
+                )
                 .args([
                     "--session",
                     &session,
@@ -464,7 +466,7 @@ mod tests {
         // probe legitimately runs with it.
         let script = format!(
             "{{ printf '%s\\037' \"$@\"; printf '\\n'; }} >> {args}\n\
-             case \"$*\" in *--create-background*) printenv | grep '^ZELLIJ' >> {env} || true;; esac\n\
+             case \"$*\" in *--create-background*) printenv | grep '^ZELLIJ\\|^CTX_ENV' >> {env} || true;; esac\n\
              exit 0",
             args = args_log.display(),
             env = env_log.display()
@@ -490,8 +492,9 @@ mod tests {
         assert_eq!(args[2..], ["attach", "--create-background", "ctx--a"]);
         // With the session env visible, zellij would open the layout as new
         // tabs of the current session instead of creating one.
-        let leaked = std::fs::read_to_string(&env_log).unwrap_or_default();
-        assert_eq!(leaked.trim(), "");
+        // What it does see is where the context keeps its environment.
+        let seen = std::fs::read_to_string(&env_log).unwrap_or_default();
+        assert_eq!(seen.trim(), "CTX_ENV=/w/.ctx/env.sh");
     }
 
     #[test]
@@ -538,10 +541,8 @@ mod tests {
         let script_path =
             &content[args_start..content[args_start..].find('"').unwrap() + args_start];
         let script = std::fs::read_to_string(script_path).unwrap();
-        assert!(script.contains(
-            "ctx builtin claude trust; CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 \
-             exec claude '\"'\"'explore x'\"'\"' --add-dir /w/repo"
-        ));
+        assert!(script.contains("ctx builtin claude trust; "));
+        assert!(script.contains(" exec claude '\"'\"'explore x'\"'\"' --add-dir /w/repo"));
     }
 
     #[test]

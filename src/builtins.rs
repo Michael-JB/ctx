@@ -38,13 +38,15 @@ fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>, ctx: &Co
             command = format!("{command} {}", quote(&checkout.path.to_string_lossy()));
         }
     }
+    // Claude Code sources this file before each shell command it runs.
+    let env_file = quote(&crate::envfile::context_file(&ctx.path).to_string_lossy());
     // Pre-trust the directories so the session doesn't stop at a trust dialog.
     // Run through `sh` so the composed line parses the same everywhere: the
     // shell that ends up reading it may not speak POSIX quoting (fish).
     format!(
         "sh -c {}",
         quote(&format!(
-            "ctx builtin claude trust; {CLAUDE_ENV} exec {command}"
+            "ctx builtin claude trust; {CLAUDE_ENV} CLAUDE_ENV_FILE={env_file} exec {command}"
         ))
     )
 }

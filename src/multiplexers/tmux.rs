@@ -97,9 +97,16 @@ fn create_session(session: &str, cwd: &Path, layout: &Node) -> Result<(), Multip
     // into a shell instead races its startup, and the kernel's canonical
     // line buffer truncates what arrives too early to 1024 bytes on macOS.
     let cwd_str = cwd.to_string_lossy();
+    let env = format!(
+        "{}={}",
+        crate::envfile::SESSION_VARIABLE,
+        crate::envfile::context_file(cwd).display()
+    );
     let mut args = vec![
         "new-session",
         "-d",
+        "-e",
+        &env,
         "-s",
         session,
         "-c",
@@ -302,11 +309,25 @@ mod tests {
         let launcher = shlex::split(new_sessions[0].last().unwrap()).unwrap();
         assert_eq!(launcher[0], "sh");
         let script = std::fs::read_to_string(&launcher[1]).unwrap();
-        assert!(script.contains(
-            "exec sh -c 'ctx builtin claude trust; \
-             CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 exec claude hi --add-dir /w/repo' \
-             <&9 9<&-"
-        ));
+        assert!(script.contains("exec sh -c 'ctx builtin claude trust; "));
+        assert!(script.contains(" exec claude hi --add-dir /w/repo' <&9 9<&-"));
+    }
+
+    #[test]
+    fn a_new_session_carries_the_context_s_env_file() {
+        let env = test_env();
+        let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
+        let mux = TmuxMultiplexer::new(Node::Pane(Pane::default()));
+
+        mux.create(&ctx("repo", "a"), None).unwrap();
+
+        let calls = calls(&log);
+        let new_session = calls
+            .iter()
+            .find(|call| call[0] == "new-session")
+            .expect("session created");
+        let flag = new_session.iter().position(|arg| arg == "-e").unwrap();
+        assert_eq!(new_session[flag + 1], "CTX_ENV=/w/.ctx/env.sh");
     }
 
     #[test]

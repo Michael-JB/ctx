@@ -411,8 +411,9 @@ mod tests {
         assert_eq!(accepted_keys(&pane("claude")), HashSet::new());
     }
 
-    const LAUNCH: &str =
-        "ctx builtin claude trust; CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 exec claude";
+    const LAUNCH: &str = "ctx builtin claude trust; \
+        CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 CLAUDE_ENV_FILE=/w/feat/.ctx/env.sh \
+        exec claude";
 
     /// A context with one checkout per repo.
     fn ctx(repos: &[&str]) -> Context {

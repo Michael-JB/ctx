@@ -148,6 +148,9 @@ fn migrate_root(cfg: &Config, root: &Path, outcome: &mut Outcome) -> Result<()> 
             continue;
         }
         std::fs::rename(&staged, &dest)?;
+        if let Some(ctx) = contexts::containing(&dest) {
+            crate::envfile::write(cfg, &ctx)?;
+        }
         outcome.migrated.push(context);
     }
     let _ = std::fs::remove_dir(&stage_dir);
