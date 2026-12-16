@@ -56,11 +56,14 @@ enum Commands {
     /// NAME defaults to a random adjective-animal pair.
     New {
         name: Option<String>,
-        /// A repo to check out; repeat the flag or separate with commas for
-        /// several. `<repo>@<branch>` bases that repo's work branch on a
-        /// branch other than its default.
+        /// A repo to check out, in addition to the default repos. Repeat the
+        /// flag or separate repos with commas. `<repo>@<branch>` bases the
+        /// work branch on <branch> instead of the repo's default branch.
         #[arg(short = 'r', long = "repo", value_name = "REPO[,REPO...]")]
         repos: Vec<String>,
+        /// Do not check out the default repos.
+        #[arg(long)]
+        no_defaults: bool,
         #[command(flatten)]
         session: SessionArgs,
     },
@@ -161,10 +164,12 @@ enum RepoCommands {
     },
     /// List registered repositories.
     List,
-    /// Show or set the repo new contexts are created in by default.
+    /// Show or set the default repos for new contexts.
     Default {
-        name: Option<String>,
-        /// Clear the default repo.
+        /// The repos to set as defaults, replacing the current ones.
+        #[arg(value_name = "REPO")]
+        names: Vec<String>,
+        /// Clear the default repos.
         #[arg(long)]
         clear: bool,
     },
@@ -520,29 +525,36 @@ fn cmd_repo(deps: &Deps, io: &mut Io, command: &RepoCommands) -> Result<i32> {
                 writeln!(io.out, "{name}\t{}", repos::display_url(&url))?;
             }
         }
-        RepoCommands::Default { name, clear } => {
+        RepoCommands::Default { names, clear } => {
+            let names: Vec<String> = names
+                .iter()
+                .flat_map(|list| list.split(','))
+                .map(str::to_string)
+                .collect();
             if *clear {
-                if name.is_some() {
+                if !names.is_empty() {
                     writeln!(io.err, "error: --clear takes no repo name")?;
                     return Ok(2);
                 }
-                repos::set_default_repo(&deps.cfg, None)?;
-                writeln!(io.out, "cleared default repo")?;
+                repos::set_default_repos(&deps.cfg, &[])?;
+                writeln!(io.out, "cleared default repos")?;
                 return Ok(0);
             }
-            match name {
-                None => {
-                    let current = repos::default_repo(&deps.cfg);
-                    writeln!(
-                        io.out,
-                        "{}",
-                        current.as_deref().unwrap_or("no default repo")
-                    )?;
+            if names.is_empty() {
+                let current = repos::default_repos(&deps.cfg);
+                if current.is_empty() {
+                    writeln!(io.out, "no default repos")?;
                 }
-                Some(name) => {
-                    repos::set_default_repo(&deps.cfg, Some(name))?;
-                    writeln!(io.out, "default repo is '{name}'")?;
+                for name in current {
+                    writeln!(io.out, "{name}")?;
                 }
+            } else {
+                repos::set_default_repos(&deps.cfg, &names)?;
+                writeln!(
+                    io.out,
+                    "default repos: {}",
+                    repos::default_repos(&deps.cfg).join(", ")
+                )?;
             }
         }
         RepoCommands::Rm { names } => {
@@ -592,8 +604,21 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
         Commands::New {
             name,
             repos,
+            no_defaults,
             session,
-        } => create_and_open(deps, io, &parse_specs(&repos), name, session)?,
+        } => {
+            let mut specs = parse_specs(&repos);
+            if !no_defaults {
+                // If a default repo is also passed with -r, use the -r spec (it may set
+                // a base branch).
+                let defaults: Vec<String> = repos::default_repos(&deps.cfg)
+                    .into_iter()
+                    .filter(|default| specs.iter().all(|spec| spec.repo != *default))
+                    .collect();
+                specs.splice(0..0, parse_specs(&defaults));
+            }
+            create_and_open(deps, io, &specs, name, session)?
+        }
         Commands::Add { name, repos } => cmd_add(deps, io, &name, &repos)?,
         Commands::Open { name } => cmd_open(deps, io, &name)?,
         Commands::List { archived } => cmd_list(deps, io, archived)?,
@@ -955,17 +980,6 @@ mod tests {
     }
 
     #[test]
-    fn new_takes_repos_by_flag_only() {
-        let (_env, deps, _mux) = registered();
-
-        // The order before 3.0: a second positional is no longer a name.
-        let run = invoke(&["new", "origin", "pad"], &deps);
-
-        assert_ne!(run.code, 0);
-        assert!(contexts::list_contexts(&deps.cfg).is_empty());
-    }
-
-    #[test]
     fn new_without_a_name_generates_one() {
         let (_env, deps, _mux) = registered();
 
@@ -1075,6 +1089,17 @@ mod tests {
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("is already used"));
+    }
+
+    #[test]
+    fn new_takes_repos_by_flag_only() {
+        let (_env, deps, _mux) = registered();
+
+        // Argument order used before 3.0. A second positional is rejected now.
+        let run = invoke(&["new", "origin", "pad"], &deps);
+
+        assert_ne!(run.code, 0);
+        assert!(contexts::list_contexts(&deps.cfg).is_empty());
     }
 
     #[test]
@@ -1781,6 +1806,55 @@ mod tests {
     }
 
     #[test]
+    fn repo_default_takes_several() {
+        let (_env, deps, _mux) = two_repos();
+
+        let run = invoke(&["repo", "default", "tool,origin"], &deps);
+
+        assert_eq!(run.code, 0);
+        assert_eq!(run.out, "default repos: origin, tool\n");
+        assert_eq!(invoke(&["repo", "default"], &deps).out, "origin\ntool\n");
+    }
+
+    #[test]
+    fn new_adds_named_repos_to_the_defaults() {
+        let (_env, deps, _mux) = two_repos();
+        invoke(&["repo", "default", "origin"], &deps);
+
+        let run = invoke(&["new", "feat", "-r", "tool@release"], &deps);
+
+        assert_eq!(run.code, 0, "{}", run.err);
+        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        assert_eq!(ctx.repos(), "origin, tool");
+        assert!(!ctx.path.join("tool").join("on-main.txt").exists());
+    }
+
+    #[test]
+    fn new_no_defaults_leaves_the_defaults_out() {
+        let (_env, deps, _mux) = two_repos();
+        invoke(&["repo", "default", "origin"], &deps);
+
+        invoke(&["new", "pad", "--no-defaults"], &deps);
+        invoke(&["new", "feat", "--no-defaults", "-r", "tool"], &deps);
+
+        let repos = |name| contexts::find_context(&deps.cfg, name).unwrap().repos();
+        assert_eq!(repos("pad"), "");
+        assert_eq!(repos("feat"), "tool");
+    }
+
+    #[test]
+    fn new_without_repos_named_gets_the_defaults() {
+        let (_env, deps, _mux) = two_repos();
+        invoke(&["repo", "default", "origin", "tool"], &deps);
+
+        let run = invoke(&["new", "feat"], &deps);
+
+        assert_eq!(run.code, 0, "{}", run.err);
+        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        assert_eq!(ctx.repos(), "origin, tool");
+    }
+
+    #[test]
     fn repo_default_clear() {
         let (_env, deps, _mux) = registered();
         invoke(&["repo", "default", "origin"], &deps);
@@ -1788,7 +1862,10 @@ mod tests {
         let run = invoke(&["repo", "default", "--clear"], &deps);
 
         assert_eq!(run.code, 0);
-        assert_eq!(invoke(&["repo", "default"], &deps).out, "no default repo\n");
+        assert_eq!(
+            invoke(&["repo", "default"], &deps).out,
+            "no default repos\n"
+        );
     }
 
     #[test]

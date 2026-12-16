@@ -87,12 +87,13 @@ ctx new -r papaya-nvim
 # Re-attach to a context, unarchiving it and recreating its session if needed:
 ctx open my-cool-feature
 
-# Leave the repos out for a context holding none:
-ctx new my-notes
+# Create a context without the default repos (here: with no repos at all):
+ctx new my-notes --no-defaults
 
-# Show, set, or clear the default repo for new contexts:
+# Show, set, or clear the default repos. `ctx new` checks them out in addition
+# to the repos passed with -r:
 ctx repo default
-ctx repo default papaya-nvim
+ctx repo default papaya-nvim dotfiles
 ctx repo default --clear
 
 # List registered repos, or remove some (their contexts are left alone):

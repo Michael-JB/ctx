@@ -339,16 +339,17 @@ struct Checklist {
 }
 
 impl Checklist {
-    /// A list of `names` with `ticked`, if any, ticked and under the cursor.
+    /// A checklist of `names`. The names in `ticked` start ticked, and the
+    /// cursor starts on the first ticked name.
     fn new(
         title: String,
         purpose: ChecklistPurpose,
         names: Vec<String>,
-        ticked: Option<&str>,
+        ticked: &[String],
     ) -> Checklist {
         let cursor = names
             .iter()
-            .position(|name| Some(name.as_str()) == ticked)
+            .position(|name| ticked.contains(name))
             .unwrap_or(0);
         Checklist {
             title,
@@ -356,7 +357,7 @@ impl Checklist {
             items: names
                 .into_iter()
                 .map(|name| {
-                    let checked = Some(name.as_str()) == ticked;
+                    let checked = ticked.contains(&name);
                     (name, checked)
                 })
                 .collect(),
@@ -743,7 +744,7 @@ impl CtxTui {
             self.contexts.move_cursor(ctxs[0].rows().len() as isize);
         }
         self.repos.clear();
-        let default = repos::default_repo(&self.cfg);
+        let defaults = repos::default_repos(&self.cfg);
         let archived = contexts::list_archived(&self.cfg);
         // Repos by their most recently touched context, archived ones too.
         let mut latest: HashMap<&str, SystemTime> = HashMap::new();
@@ -759,14 +760,14 @@ impl CtxTui {
         let mut names = repos::repo_names(&self.cfg);
         names.sort_by_key(|name| {
             (
-                Some(name) != default.as_ref(),
+                !defaults.contains(name),
                 std::cmp::Reverse(latest.get(name.as_str()).copied()),
                 name.clone(),
             )
         });
         self.repo_order = names.clone();
         for name in names {
-            let label = if Some(&name) == default.as_ref() {
+            let label = if defaults.contains(&name) {
                 format!("{name} *")
             } else {
                 name.clone()
@@ -1384,25 +1385,27 @@ impl CtxTui {
         }
     }
 
-    /// The repo a new context most likely wants: the hovered repo on the
-    /// repos panel, else the default.
+    /// The repos a new context most likely wants: the hovered repo on the
+    /// repos panel, else the defaults.
     ///
-    /// With no default set, fall back to the hovered row's repo.
-    fn repo_for_new(&mut self) -> Option<String> {
+    /// With no defaults set, fall back to the hovered row's repo.
+    fn repos_for_new(&mut self) -> Vec<String> {
+        let hovered_repo = |app: &Self| app.repos.selected_key().map(str::to_string);
         if self.panel == Panel::Repos {
-            return self.repos.selected_key().map(str::to_string);
+            return hovered_repo(self).into_iter().collect();
         }
-        if let Some(default) = repos::default_repo(&self.cfg) {
-            return Some(default);
+        let defaults = repos::default_repos(&self.cfg);
+        if !defaults.is_empty() {
+            return defaults;
         }
         let hovered = match self.panel {
             Panel::Contexts => self.selected_context(),
             _ => self.selected_archived(),
         };
         if let Some(checkout) = hovered.and_then(|ctx| ctx.checkouts.into_iter().next()) {
-            return Some(checkout.repo);
+            return vec![checkout.repo];
         }
-        self.repos.selected_key().map(str::to_string)
+        hovered_repo(self).into_iter().collect()
     }
 
     fn name_prompt(&mut self, repos: Vec<String>) {
@@ -1422,16 +1425,17 @@ impl CtxTui {
     }
 
     fn action_new(&mut self) {
-        let Some(likely) = self.repo_for_new() else {
-            // No repo to tick, so the context is created without repos.
-            return self.name_prompt(Vec::new());
-        };
+        let likely = self.repos_for_new();
         let names = self.repo_order.clone();
+        if names.is_empty() {
+            // No repos are registered, so the context is created without repos.
+            return self.name_prompt(Vec::new());
+        }
         self.modal = Some(Modal::Checklist(Checklist::new(
             "Repos for the new context".to_string(),
             ChecklistPurpose::NewContext,
             names,
-            Some(&likely),
+            &likely,
         )));
     }
 
@@ -1453,7 +1457,7 @@ impl CtxTui {
             format!("Repos to add to {}", ctx.name),
             ChecklistPurpose::AddTo(ctx),
             names,
-            None,
+            &[],
         )));
     }
 
@@ -1523,7 +1527,8 @@ impl CtxTui {
 
     fn action_new_from_base(&mut self) {
         // The base prompt follows once the name is submitted.
-        let Some(repo) = self.repo_for_new() else {
+        // A base is one repo's: of several likely ones, the first.
+        let Some(repo) = self.repos_for_new().into_iter().next() else {
             return self.alert("no repos registered; press a to add one");
         };
         self.name_prompt(vec![repo.clone()]);
@@ -1723,18 +1728,18 @@ impl CtxTui {
         });
     }
 
-    /// Toggle the selected repo as the default for new contexts.
+    /// Toggle the selected repo as a default for new contexts.
     fn action_set_default_repo(&mut self) {
         let Some(name) = self.repos.selected_key().map(str::to_string) else {
             return;
         };
-        let current = repos::default_repo(&self.cfg);
-        let target = if current.as_deref() == Some(name.as_str()) {
-            None
+        let mut defaults = repos::default_repos(&self.cfg);
+        if defaults.contains(&name) {
+            defaults.retain(|default| *default != name);
         } else {
-            Some(name.as_str())
-        };
-        if let Err(err) = repos::set_default_repo(&self.cfg, target) {
+            defaults.push(name);
+        }
+        if let Err(err) = repos::set_default_repos(&self.cfg, &defaults) {
             self.alert(err.to_string());
             return;
         }
@@ -2425,7 +2430,7 @@ impl CtxTui {
             ],
             Panel::Repos => &[
                 ("a", "Add repo"),
-                ("*", "Set default"),
+                ("*", "Toggle default"),
                 ("d", "Remove repo"),
                 ("n", "New context"),
                 ("/", "Filter"),
@@ -2816,7 +2821,7 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
             ("enter / n", "new context"),
             ("N", "new context from a base branch"),
             ("a", "add repo"),
-            ("*", "set / clear default repo"),
+            ("*", "toggle as a default repo"),
             ("d", "remove repo"),
         ],
         Panel::Archived => &[
@@ -3378,6 +3383,33 @@ mod tests {
     }
 
     #[test]
+    fn new_ticks_every_default_repo() {
+        let env = two_registered();
+        repos::set_default_repos(&env.cfg, &["origin".to_string(), "tool".to_string()]).unwrap();
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.key(KeyCode::Char('n'));
+
+        match &app.modal {
+            Some(Modal::Checklist(list)) => {
+                assert!(list.items.iter().all(|(_, checked)| *checked));
+            }
+            _ => panic!("expected the repo checklist"),
+        }
+    }
+
+    #[test]
+    fn star_makes_several_repos_defaults() {
+        let env = two_registered();
+        let mut app = app(&env.cfg, TestMux::stub());
+        app.panel = Panel::Repos;
+
+        app.keys(&[KeyCode::Char('*'), KeyCode::Char('j'), KeyCode::Char('*')]);
+
+        assert_eq!(repos::default_repos(&env.cfg), ["origin", "tool"]);
+    }
+
+    #[test]
     fn ticked_repos_go_into_one_new_context() {
         let env = two_registered();
         let mut app = app(&env.cfg, TestMux::stub());
@@ -3432,7 +3464,7 @@ mod tests {
             "Repos".to_string(),
             ChecklistPurpose::NewContext,
             names,
-            Some("repo-00"),
+            &["repo-00".to_string()],
         )
     }
 
@@ -3535,19 +3567,19 @@ mod tests {
         let other = env.make_origin("other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "one");
-        repos::set_default_repo(&env.cfg, Some("other")).unwrap();
+        repos::set_default_repos(&env.cfg, &["other".to_string()]).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         assert_eq!(
-            app.repo_for_new().as_deref(),
-            Some("other"),
+            app.repos_for_new(),
+            ["other"],
             "contexts panel must use the default"
         );
         app.panel = Panel::Repos;
         app.key(KeyCode::Char('j'));
         assert_eq!(
-            app.repo_for_new().as_deref(),
-            Some("origin"),
+            app.repos_for_new(),
+            ["origin"],
             "repos panel must use the hovered repo"
         );
     }
@@ -3557,7 +3589,7 @@ mod tests {
         let (env, _origin) = registered();
         let other = env.make_origin("aaa", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
-        repos::set_default_repo(&env.cfg, Some("origin")).unwrap();
+        repos::set_default_repos(&env.cfg, &["origin".to_string()]).unwrap();
 
         let app = app(&env.cfg, TestMux::stub());
 
@@ -3609,9 +3641,9 @@ mod tests {
 
         app.panel = Panel::Repos;
         app.key(KeyCode::Char('*'));
-        assert_eq!(repos::default_repo(&env.cfg).as_deref(), Some("origin"));
+        assert_eq!(repos::default_repos(&env.cfg), ["origin"]);
         app.key(KeyCode::Char('*'));
-        assert_eq!(repos::default_repo(&env.cfg), None);
+        assert!(repos::default_repos(&env.cfg).is_empty());
     }
 
     #[test]

@@ -198,39 +198,51 @@ pub fn remove_repo(cfg: &Config, name: &str) -> Result<()> {
     if !path.exists() {
         return msg(format!("repo '{name}' is not registered"));
     }
-    if default_repo(cfg).as_deref() == Some(name) {
-        set_default_repo(cfg, None)?;
+    let mut defaults = default_repos(cfg);
+    if defaults.iter().any(|default| default == name) {
+        defaults.retain(|default| default != name);
+        set_default_repos(cfg, &defaults)?;
     }
     std::fs::remove_dir_all(&path)?;
     Ok(())
 }
 
-fn default_repo_file(cfg: &Config) -> PathBuf {
+fn default_repos_file(cfg: &Config) -> PathBuf {
     cfg.repos_dir.join("default-repo")
 }
 
-/// The repo new contexts are created in by default, if set and still registered.
-pub fn default_repo(cfg: &Config) -> Option<String> {
-    let name = std::fs::read_to_string(default_repo_file(cfg))
-        .ok()?
-        .trim()
-        .to_string();
-    repo_path(cfg, &name).exists().then_some(name)
+/// The default repos for new contexts. Repos that are no longer
+/// registered are left out.
+pub fn default_repos(cfg: &Config) -> Vec<String> {
+    let Ok(listed) = std::fs::read_to_string(default_repos_file(cfg)) else {
+        return Vec::new();
+    };
+    listed
+        .lines()
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && repo_path(cfg, name).exists())
+        .map(str::to_string)
+        .collect()
 }
 
-/// Set the default repo, or clear it with None.
-pub fn set_default_repo(cfg: &Config, name: Option<&str>) -> Result<()> {
-    let file = default_repo_file(cfg);
-    let Some(name) = name else {
-        match std::fs::remove_file(&file) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-            _ => return Ok(()),
-        }
-    };
-    if !repo_path(cfg, name).exists() {
-        return msg(format!("repo '{name}' is not registered"));
+/// Set the default repos. An empty list clears them.
+pub fn set_default_repos(cfg: &Config, names: &[String]) -> Result<()> {
+    let file = default_repos_file(cfg);
+    if names.is_empty() {
+        return match std::fs::remove_file(&file) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err.into()),
+            _ => Ok(()),
+        };
     }
-    std::fs::write(&file, format!("{name}\n"))?;
+    let mut listed = String::new();
+    for name in names.iter().collect::<std::collections::BTreeSet<_>>() {
+        if !repo_path(cfg, name).exists() {
+            return msg(format!("repo '{name}' is not registered"));
+        }
+        listed.push_str(name);
+        listed.push('\n');
+    }
+    std::fs::write(&file, listed)?;
     Ok(())
 }
 
@@ -634,31 +646,47 @@ mod tests {
     }
 
     #[test]
-    fn default_repo_is_unset_initially() {
+    fn default_repos_are_unset_initially() {
         let env = test_env();
 
-        assert_eq!(default_repo(&env.cfg), None);
+        assert!(default_repos(&env.cfg).is_empty());
     }
 
     #[test]
-    fn default_repo_round_trips() {
+    fn default_repos_round_trip_sorted_and_once_each() {
+        let env = test_env();
+        for name in ["origin", "tool"] {
+            let origin = env.make_origin(name, false);
+            add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        }
+
+        set_default_repos(&env.cfg, &names(&["tool", "origin", "tool"])).unwrap();
+        assert_eq!(default_repos(&env.cfg), ["origin", "tool"]);
+
+        set_default_repos(&env.cfg, &[]).unwrap();
+        assert!(default_repos(&env.cfg).is_empty());
+    }
+
+    #[test]
+    fn a_default_set_before_there_could_be_several_still_reads() {
         let env = test_env();
         let origin = env.origin();
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        std::fs::write(default_repos_file(&env.cfg), "origin\n").unwrap();
 
-        set_default_repo(&env.cfg, Some("origin")).unwrap();
-        assert_eq!(default_repo(&env.cfg).as_deref(), Some("origin"));
+        assert_eq!(default_repos(&env.cfg), ["origin"]);
+    }
 
-        set_default_repo(&env.cfg, None).unwrap();
-        assert_eq!(default_repo(&env.cfg), None);
+    fn names(raw: &[&str]) -> Vec<String> {
+        raw.iter().map(|name| name.to_string()).collect()
     }
 
     #[test]
-    fn set_default_repo_rejects_unregistered() {
+    fn set_default_repos_rejects_unregistered() {
         let env = test_env();
 
-        let err =
-            set_default_repo(&env.cfg, Some("nope")).expect_err("unregistered must be rejected");
+        let err = set_default_repos(&env.cfg, &names(&["nope"]))
+            .expect_err("unregistered must be rejected");
 
         assert!(err.to_string().contains("not registered"));
     }
@@ -668,15 +696,14 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        set_default_repo(&env.cfg, Some("origin")).unwrap();
+        set_default_repos(&env.cfg, &names(&["origin"])).unwrap();
 
         remove_repo(&env.cfg, "origin").unwrap();
 
-        assert_eq!(default_repo(&env.cfg), None);
+        assert!(default_repos(&env.cfg).is_empty());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        assert_eq!(
-            default_repo(&env.cfg),
-            None,
+        assert!(
+            default_repos(&env.cfg).is_empty(),
             "a re-added repo must not resurrect the default"
         );
     }
