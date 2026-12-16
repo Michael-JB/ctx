@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::contexts::Context;
-use crate::layout::PaneBuiltin;
+use crate::layout::{Node, Pane, PaneBuiltin, Split};
 use crate::shellrun::quote;
 
 // The agent starts in the context's directory, the parent of the checkouts.
@@ -93,5 +93,221 @@ pub fn builtin_command(
 ) -> String {
     match builtin {
         PaneBuiltin::Claude => claude(args, launch, ctx),
+    }
+}
+
+/// Replace builtin and repo-scoped panes with plain command panes for
+/// the session of `ctx`.
+pub fn resolve_layout(node: &Node, launch: Launch, ctx: &Context) -> Node {
+    match node {
+        Node::Pane(pane) => {
+            let command = match (&pane.builtin, &pane.command) {
+                (Some(builtin), _) => builtin_command(*builtin, pane.args.as_deref(), launch, ctx),
+                // The pane runs the picker, and the picker runs the command.
+                (None, Some(command)) if pane.repo_scoped => {
+                    format!("ctx internal in-repo -- {command}")
+                }
+                _ => return node.clone(),
+            };
+            Node::Pane(Pane {
+                command: Some(command),
+                focus: pane.focus,
+                ..Pane::default()
+            })
+        }
+        Node::Split(split) => Node::Split(Split {
+            direction: split.direction,
+            panes: split
+                .panes
+                .iter()
+                .map(|pane| resolve_layout(pane, launch, ctx))
+                .collect(),
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::SplitDirection;
+
+    fn pane(command: &str) -> Node {
+        Node::Pane(Pane {
+            command: Some(command.to_string()),
+            ..Pane::default()
+        })
+    }
+
+    const LAUNCH: &str = "ctx builtin claude trust; \
+        CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 CLAUDE_ENV_FILE=/w/feat/.ctx/env.sh \
+        exec claude";
+
+    fn focused_pane(command: &str) -> Node {
+        Node::Pane(Pane {
+            command: Some(command.to_string()),
+            focus: true,
+            ..Pane::default()
+        })
+    }
+
+    fn builtin_pane(builtin: &str, args: Option<&str>, focus: bool) -> Node {
+        Node::Pane(Pane {
+            builtin: PaneBuiltin::parse(builtin),
+            args: args.map(str::to_string),
+            focus,
+            ..Pane::default()
+        })
+    }
+
+    /// A context with one checkout per repo.
+    fn ctx(repos: &[&str]) -> Context {
+        let path = std::path::PathBuf::from("/w/feat");
+        Context {
+            name: "feat".to_string(),
+            checkouts: repos
+                .iter()
+                .map(|repo| crate::contexts::Checkout {
+                    repo: repo.to_string(),
+                    path: path.join(repo),
+                })
+                .collect(),
+            path,
+        }
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn resolve_claude_passes_the_prompt_as_one_word() {
+        let node = resolve_layout(
+            &builtin_pane("claude", None, true),
+            Launch::Fresh(&values(&[("prompt", "explore the bug")])),
+            &ctx(&[]),
+        );
+
+        let quoted_prompt = r#"'"'"'explore the bug'"'"'"#;
+        assert_eq!(
+            node,
+            focused_pane(&format!("sh -c '{LAUNCH} {quoted_prompt}'"))
+        );
+    }
+
+    #[test]
+    fn resolve_claude_without_a_prompt() {
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Launch::Fresh(&values(&[])),
+            &ctx(&[]),
+        );
+
+        assert_eq!(node, pane(&format!("sh -c '{LAUNCH}'")));
+    }
+
+    #[test]
+    fn resolve_claude_keeps_extra_args() {
+        let node = resolve_layout(
+            &builtin_pane("claude", Some("--model opus"), false),
+            Launch::Fresh(&values(&[])),
+            &ctx(&[]),
+        );
+
+        assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --model opus'")));
+    }
+
+    #[test]
+    fn resolve_claude_on_a_recreated_session_resumes() {
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Launch::Resume,
+            &ctx(&[]),
+        );
+
+        assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --continue'")));
+    }
+
+    #[test]
+    fn resolve_claude_on_a_recreated_session_keeps_extra_args() {
+        let node = resolve_layout(
+            &builtin_pane("claude", Some("--model opus"), false),
+            Launch::Resume,
+            &ctx(&[]),
+        );
+
+        assert_eq!(
+            node,
+            pane(&format!("sh -c '{LAUNCH} --model opus --continue'"))
+        );
+    }
+
+    #[test]
+    fn resolve_claude_hands_over_every_checkout_after_the_prompt() {
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Launch::Fresh(&values(&[("prompt", "go")])),
+            &ctx(&["api", "web"]),
+        );
+
+        assert_eq!(
+            node,
+            pane(&format!(
+                "sh -c '{LAUNCH} go --add-dir /w/feat/api /w/feat/web'"
+            ))
+        );
+    }
+
+    #[test]
+    fn resolve_claude_on_a_recreated_session_hands_over_every_checkout() {
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Launch::Resume,
+            &ctx(&["api"]),
+        );
+
+        assert_eq!(
+            node,
+            pane(&format!(
+                "sh -c '{LAUNCH} --continue --add-dir /w/feat/api'"
+            ))
+        );
+    }
+
+    #[test]
+    fn resolve_puts_the_picker_before_a_repo_scoped_command() {
+        let node = Node::Pane(Pane {
+            command: Some("lazygit --debug".to_string()),
+            repo_scoped: true,
+            focus: true,
+            ..Pane::default()
+        });
+
+        let resolved = resolve_layout(&node, Launch::Resume, &ctx(&["api"]));
+
+        assert_eq!(
+            resolved,
+            focused_pane("ctx internal in-repo -- lazygit --debug")
+        );
+    }
+
+    #[test]
+    fn resolve_leaves_command_panes_alone() {
+        let node = Node::Split(Split {
+            direction: SplitDirection::Column,
+            panes: vec![pane("nvim"), builtin_pane("claude", None, false)],
+        });
+
+        let resolved = resolve_layout(&node, Launch::Fresh(&values(&[("prompt", "x")])), &ctx(&[]));
+
+        assert_eq!(
+            resolved,
+            Node::Split(Split {
+                direction: SplitDirection::Column,
+                panes: vec![pane("nvim"), pane(&format!("sh -c '{LAUNCH} x'"))],
+            })
+        );
     }
 }
