@@ -1,8 +1,6 @@
 pub mod builtins;
 pub mod checkout;
 pub mod claude_hook;
-pub mod claude_transcripts;
-pub mod claude_trust;
 pub mod cli;
 pub mod config;
 pub mod contexts;

@@ -5,38 +5,7 @@ use toml::{Table, Value};
 
 use crate::layout::{LayoutError, Node, coerce_string, default_layout, parse_layout};
 use crate::multiplexer::MultiplexerKind;
-
-/// The home directory of a passwd entry produced by `lookup`.
-///
-/// getpwnam/getpwuid share a static buffer; ctx only calls them from these
-/// rare fallbacks, never concurrently with themselves in practice.
-fn passwd_home(lookup: impl FnOnce() -> *mut libc::passwd) -> Option<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-
-    let entry = lookup();
-    if entry.is_null() {
-        return None;
-    }
-    let dir = unsafe { (*entry).pw_dir };
-    if dir.is_null() {
-        return None;
-    }
-    let bytes = unsafe { std::ffi::CStr::from_ptr(dir) }.to_bytes();
-    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
-}
-
-fn user_home(user: &str) -> Option<PathBuf> {
-    let name = std::ffi::CString::new(user).ok()?;
-    passwd_home(|| unsafe { libc::getpwnam(name.as_ptr()) })
-}
-
-/// $HOME, falling back to the pwd database like Python's Path.home().
-pub(crate) fn home() -> PathBuf {
-    if let Some(home) = env::var_os("HOME").filter(|home| !home.is_empty()) {
-        return PathBuf::from(home);
-    }
-    passwd_home(|| unsafe { libc::getpwuid(libc::getuid()) }).unwrap_or_else(|| PathBuf::from("/"))
-}
+use crate::proc::{home, user_home};
 
 fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
     match env::var(variable) {

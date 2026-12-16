@@ -5,7 +5,7 @@
 //! context reopened later, checkouts added to a running context. Each
 //! tool's specifics live in its own module, behind the `Builtin` trait.
 
-mod claude;
+pub mod claude;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

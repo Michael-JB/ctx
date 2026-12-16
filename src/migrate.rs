@@ -243,7 +243,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::claude_transcripts::{project_key, resolved};
+    use crate::builtins::claude::transcripts::{project_key, resolved};
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::origin_repo;
     use crate::repos;
