@@ -218,6 +218,16 @@ Add the following to your `.tmux.conf` to open `ctx` with `Ctrl-b g`:
 bind g display-popup -E "ctx tui --exit"
 ```
 
+### Repo environments
+
+Put a repo's variables in `~/.config/ctx/env/<repo>.sh`, as plain shell. Each
+session points `CTX_ENV` at a file sourcing those of the context's repos; have
+your shell pick it up, e.g. in `~/.zshrc`:
+
+```sh
+[ -f "$CTX_ENV" ] && . "$CTX_ENV"
+```
+
 ### Theme
 
 The TUI renders with your terminal's ANSI palette. A `[theme]` table overrides

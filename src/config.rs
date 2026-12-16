@@ -130,6 +130,8 @@ pub struct Config {
     pub contexts_dir: PathBuf,
     pub repos_dir: PathBuf,
     pub archive_dir: PathBuf,
+    /// Directory with one `<repo>.sh` environment file per repo.
+    pub env_dir: PathBuf,
     pub branch_prefix: String,
     pub multiplexer: MultiplexerKind,
     pub nerd_font: bool,
@@ -147,6 +149,9 @@ impl Default for Config {
             contexts_dir: data.join("contexts"),
             repos_dir: data.join("repos"),
             archive_dir: data.join("archive"),
+            env_dir: xdg_dir("XDG_CONFIG_HOME", ".config")
+                .join("ctx")
+                .join("env"),
             branch_prefix: String::new(),
             multiplexer: MultiplexerKind::Tmux,
             nerd_font: true,

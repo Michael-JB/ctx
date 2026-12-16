@@ -460,6 +460,7 @@ pub fn create(
         return Err(err);
     }
     let ctx = load(&path);
+    crate::envfile::write(cfg, &ctx)?;
     touch(&ctx);
     Ok(ctx)
 }
@@ -488,6 +489,8 @@ pub fn add_checkouts(
         .unwrap_or_else(|| branch_for(cfg, &ctx.name));
     // A failed clone removes its own directory. Successful clones are kept.
     let cloned = clone_all(cfg, &ctx.path, &branch, specs, refreshes);
+    let grown = load(&ctx.path);
+    crate::envfile::write(cfg, &grown)?;
     // Include the clones that succeeded even if another clone failed.
     let added: Vec<PathBuf> = specs
         .iter()
@@ -498,7 +501,7 @@ pub fn add_checkouts(
         crate::builtins::checkouts_added(builtin, &added);
     }
     cloned?;
-    Ok(load(&ctx.path))
+    Ok(grown)
 }
 
 pub fn archive_path(cfg: &Config, name: &str) -> PathBuf {

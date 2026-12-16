@@ -7,6 +7,7 @@ pub mod cli;
 pub mod config;
 pub mod contexts;
 pub mod dates;
+pub mod envfile;
 pub mod errors;
 pub mod forge;
 pub mod git;
