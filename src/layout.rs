@@ -40,7 +40,7 @@ impl SplitDirection {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pane {
     pub command: Option<String>, // None means a plain shell (unless a builtin is set)
-    pub builtin: Option<String>, // a builtin standing in for a command
+    pub builtin: Option<PaneBuiltin>, // a builtin standing in for a command
     pub args: Option<String>,    // extra flags appended to a builtin's command
     // The pane's command runs in one checkout of the context at a time,
     // not in the context's directory.
@@ -58,6 +58,35 @@ pub struct Split {
 pub enum Node {
     Pane(Pane),
     Split(Split),
+}
+
+/// A pane whose command ctx composes itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PaneBuiltin {
+    Claude,
+}
+
+impl PaneBuiltin {
+    const ALL: &[(&str, PaneBuiltin)] = &[("claude", PaneBuiltin::Claude)];
+
+    pub fn parse(raw: &str) -> Option<PaneBuiltin> {
+        Self::ALL
+            .iter()
+            .find(|(name, _)| *name == raw)
+            .map(|(_, builtin)| *builtin)
+    }
+
+    pub fn names() -> String {
+        let names: Vec<&str> = Self::ALL.iter().map(|(name, _)| *name).collect();
+        names.join(", ")
+    }
+
+    /// The keys of the values the builtin takes when a context is created.
+    pub fn keys(self) -> &'static [&'static str] {
+        match self {
+            PaneBuiltin::Claude => &["prompt"],
+        }
+    }
 }
 
 pub fn default_layout() -> Node {
@@ -145,15 +174,18 @@ fn parse_node(data: &Table) -> Result<Node, LayoutError> {
             "a pane takes either a command or a builtin, not both".to_string(),
         ));
     }
-    let builtin = data.get("builtin").map(coerce_string);
-    if let Some(builtin) = &builtin
-        && !builtins::PANE_BUILTINS.contains(&builtin.as_str())
-    {
-        return Err(LayoutError(format!(
-            "unknown pane builtin '{builtin}' (supported: {})",
-            builtins::PANE_BUILTINS.join(", ")
-        )));
-    }
+    let builtin = match data.get("builtin").map(coerce_string) {
+        None => None,
+        Some(raw) => match PaneBuiltin::parse(&raw) {
+            Some(builtin) => Some(builtin),
+            None => {
+                return Err(LayoutError(format!(
+                    "unknown pane builtin '{raw}' (supported: {})",
+                    PaneBuiltin::names()
+                )));
+            }
+        },
+    };
     if data.contains_key("args") && !data.contains_key("builtin") {
         return Err(LayoutError("pane args require a builtin".to_string()));
     }
@@ -191,7 +223,7 @@ fn count_focus(node: &Node) -> usize {
 pub fn accepted_keys(node: &Node) -> HashSet<&'static str> {
     match node {
         Node::Pane(pane) => match &pane.builtin {
-            Some(builtin) => builtins::builtin_keys(builtin).iter().copied().collect(),
+            Some(builtin) => builtin.keys().iter().copied().collect(),
             None => HashSet::new(),
         },
         Node::Split(split) => split.panes.iter().flat_map(accepted_keys).collect(),
@@ -199,9 +231,9 @@ pub fn accepted_keys(node: &Node) -> HashSet<&'static str> {
 }
 
 /// The builtins the layout's panes use.
-pub fn builtins_used(node: &Node) -> HashSet<&str> {
+pub fn builtins_used(node: &Node) -> HashSet<PaneBuiltin> {
     match node {
-        Node::Pane(pane) => pane.builtin.as_deref().into_iter().collect(),
+        Node::Pane(pane) => pane.builtin.into_iter().collect(),
         Node::Split(split) => split.panes.iter().flat_map(builtins_used).collect(),
     }
 }
@@ -213,7 +245,7 @@ pub fn resolve_layout(node: &Node, launch: Launch, ctx: &Context) -> Node {
         Node::Pane(pane) => {
             let command = match (&pane.builtin, &pane.command) {
                 (Some(builtin), _) => {
-                    builtins::builtin_command(builtin, pane.args.as_deref(), launch, ctx)
+                    builtins::builtin_command(*builtin, pane.args.as_deref(), launch, ctx)
                 }
                 // The pane runs the picker, and the picker runs the command.
                 (None, Some(command)) if pane.repo_scoped => {
@@ -319,7 +351,7 @@ mod tests {
         assert_eq!(
             node,
             Node::Pane(Pane {
-                builtin: Some("claude".to_string()),
+                builtin: Some(crate::layout::PaneBuiltin::Claude),
                 args: Some("--model opus".to_string()),
                 focus: true,
                 ..Pane::default()
@@ -380,7 +412,7 @@ mod tests {
 
     fn builtin_pane(builtin: &str, args: Option<&str>, focus: bool) -> Node {
         Node::Pane(Pane {
-            builtin: Some(builtin.to_string()),
+            builtin: PaneBuiltin::parse(builtin),
             args: args.map(str::to_string),
             focus,
             ..Pane::default()
@@ -587,7 +619,7 @@ mod tests {
             ],
         });
 
-        assert_eq!(builtins_used(&node), HashSet::from(["claude"]));
+        assert_eq!(builtins_used(&node), HashSet::from([PaneBuiltin::Claude]));
     }
 
     #[test]

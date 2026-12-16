@@ -1066,7 +1066,7 @@ mod tests {
     fn a_session_runs_builtin_panes_as_commands() {
         let (mut env, _origin) = registered();
         env.cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
-            builtin: Some("claude".to_string()),
+            builtin: Some(crate::layout::PaneBuiltin::Claude),
             ..crate::layout::Pane::default()
         });
         let ctx = create(&env, "origin", "feat");

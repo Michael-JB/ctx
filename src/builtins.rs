@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::contexts::Context;
+use crate::layout::PaneBuiltin;
 use crate::shellrun::quote;
 
 // The agent starts in the context's directory, the parent of the checkouts.
@@ -62,8 +63,6 @@ pub enum Launch<'a> {
     Resume,
 }
 
-pub const PANE_BUILTINS: &[&str] = &["claude"];
-
 /// Builtins store per-directory state outside the directory, keyed by its
 /// path. Move that state after the directory moved from `from` to `to`.
 ///
@@ -74,8 +73,8 @@ pub fn directory_moved(from: &Path, to: &Path) {
 
 /// Prepare checkouts that were added to a running context for a builtin.
 /// The builtin's own startup step has already run in that session.
-pub fn checkouts_added(name: &str, checkouts: &[PathBuf]) {
-    if name == "claude" {
+pub fn checkouts_added(builtin: PaneBuiltin, checkouts: &[PathBuf]) {
+    if builtin == PaneBuiltin::Claude {
         // Without this, Claude shows a trust dialog when it is given the directory.
         let resolved: Vec<PathBuf> = checkouts
             .iter()
@@ -85,18 +84,14 @@ pub fn checkouts_added(name: &str, checkouts: &[PathBuf]) {
     }
 }
 
-/// The values a builtin consumes at context creation.
-pub fn builtin_keys(name: &str) -> &'static [&'static str] {
-    match name {
-        "claude" => &["prompt"],
-        _ => &[],
-    }
-}
-
 /// The command a builtin pane runs in the session of `ctx`.
-pub fn builtin_command(name: &str, args: Option<&str>, launch: Launch, ctx: &Context) -> String {
-    match name {
-        "claude" => claude(args, launch, ctx),
-        _ => unreachable!("unknown builtin '{name}' survived layout parsing"),
+pub fn builtin_command(
+    builtin: PaneBuiltin,
+    args: Option<&str>,
+    launch: Launch,
+    ctx: &Context,
+) -> String {
+    match builtin {
+        PaneBuiltin::Claude => claude(args, launch, ctx),
     }
 }

@@ -1033,7 +1033,7 @@ mod tests {
     fn with_claude_layout(deps: Deps) -> Deps {
         let mut cfg = deps.cfg;
         cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
-            builtin: Some("claude".to_string()),
+            builtin: Some(crate::layout::PaneBuiltin::Claude),
             ..crate::layout::Pane::default()
         });
         Deps { cfg, mux: deps.mux }
