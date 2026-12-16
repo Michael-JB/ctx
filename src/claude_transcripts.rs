@@ -25,8 +25,9 @@ fn projects_dir() -> PathBuf {
     projects_dir_from(config_dir.as_deref(), &crate::config::home())
 }
 
-// XXX: Undocumented Claude Code internals, like the trust seeding; they may
-// change with any release.
+// XXX: A name over 200 characters is cut short by Claude Code and given a
+// hash this does not reproduce, so a path that long leaves its transcripts
+// behind. Drop the caveat once the hash is reproduced here.
 /// The transcripts directory's name for a path: every character that is not
 /// an ASCII letter or digit becomes a dash.
 pub fn project_key(path: &Path) -> String {
