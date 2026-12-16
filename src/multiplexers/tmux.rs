@@ -92,29 +92,25 @@ fn build<'a>(
     Ok(leaves)
 }
 
-fn create_session(session: &str, cwd: &Path, layout: &Node) -> Result<(), MultiplexerError> {
+fn create_session(
+    session: &str,
+    cwd: &Path,
+    env: &[(String, String)],
+    layout: &Node,
+) -> Result<(), MultiplexerError> {
     // Commands run as the panes' start commands: delivering them by typing
     // into a shell instead races its startup, and the kernel's canonical
     // line buffer truncates what arrives too early to 1024 bytes on macOS.
     let cwd_str = cwd.to_string_lossy();
-    let env = format!(
-        "{}={}",
-        crate::envfile::SESSION_VARIABLE,
-        crate::envfile::context_file(cwd).display()
-    );
-    let mut args = vec![
-        "new-session",
-        "-d",
-        "-e",
-        &env,
-        "-s",
-        session,
-        "-c",
-        &cwd_str,
-        "-P",
-        "-F",
-        "#{pane_id}",
-    ];
+    let env: Vec<String> = env
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    let mut args = vec!["new-session", "-d"];
+    for variable in &env {
+        args.extend(["-e", variable]);
+    }
+    args.extend(["-s", session, "-c", &cwd_str, "-P", "-F", "#{pane_id}"]);
     let command = &first_pane(layout).command;
     if let Some(command) = command {
         args.push(command);
@@ -185,7 +181,12 @@ impl Multiplexer for TmuxMultiplexer {
         if !self.exists(ctx) {
             let layout = via_shell(&resolve_layout(&self.layout, values, ctx))
                 .map_err(|err| MultiplexerError(err.to_string()))?;
-            create_session(&session_name(ctx), &ctx.path, &layout)?;
+            create_session(
+                &session_name(ctx),
+                &ctx.path,
+                &crate::multiplexer::session_env(ctx),
+                &layout,
+            )?;
         }
         Ok(())
     }
@@ -349,7 +350,7 @@ mod tests {
             ],
         });
 
-        create_session("s", Path::new("/w"), &layout).unwrap();
+        create_session("s", Path::new("/w"), &[], &layout).unwrap();
 
         let calls = calls(&log);
         let new_sessions: Vec<_> = calls.iter().filter(|c| c[0] == "new-session").collect();
@@ -377,7 +378,7 @@ mod tests {
             ..Pane::default()
         });
 
-        let err = create_session("s", Path::new("/w"), &layout).expect_err("must fail");
+        let err = create_session("s", Path::new("/w"), &[], &layout).expect_err("must fail");
 
         assert!(err.to_string().contains("16KB"));
         let kills: Vec<_> = calls(&log)

@@ -3,6 +3,24 @@ use std::collections::HashMap;
 use crate::contexts::Context;
 use crate::layout::Node;
 
+/// The environment variables set for every pane in the session of `ctx`.
+pub fn session_env(ctx: &Context) -> Vec<(String, String)> {
+    let mut env = vec![(
+        crate::envfile::SESSION_VARIABLE.to_string(),
+        crate::envfile::context_file(&ctx.path)
+            .to_string_lossy()
+            .into_owned(),
+    )];
+    // ctx commands run inside the session must read the same config file
+    // as this process.
+    if let Ok(config) = std::env::var(crate::config::CONFIG_VARIABLE)
+        && !config.is_empty()
+    {
+        env.push((crate::config::CONFIG_VARIABLE.to_string(), config));
+    }
+    env
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MultiplexerKind {
     Tmux,

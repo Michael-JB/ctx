@@ -45,10 +45,21 @@ fn xdg_dir(variable: &str, fallback: &str) -> PathBuf {
     }
 }
 
+/// Environment variable with the path of the config file to use instead
+/// of the default one.
+pub const CONFIG_VARIABLE: &str = "CTX_CONFIG";
+
 pub fn config_path() -> PathBuf {
-    xdg_dir("XDG_CONFIG_HOME", ".config")
-        .join("ctx")
-        .join("config.toml")
+    config_path_from(env::var_os(CONFIG_VARIABLE))
+}
+
+fn config_path_from(named: Option<std::ffi::OsString>) -> PathBuf {
+    match named.filter(|path| !path.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => xdg_dir("XDG_CONFIG_HOME", ".config")
+            .join("ctx")
+            .join("config.toml"),
+    }
 }
 
 fn data_dir() -> PathBuf {
@@ -149,9 +160,8 @@ impl Default for Config {
             contexts_dir: data.join("contexts"),
             repos_dir: data.join("repos"),
             archive_dir: data.join("archive"),
-            env_dir: xdg_dir("XDG_CONFIG_HOME", ".config")
-                .join("ctx")
-                .join("env"),
+            // In the same directory as the config file.
+            env_dir: config_path().with_file_name("env"),
             branch_prefix: String::new(),
             multiplexer: MultiplexerKind::Tmux,
             nerd_font: true,
@@ -360,6 +370,16 @@ mod tests {
         let cfg = load_config(&dir.path().join("missing.toml")).unwrap();
 
         assert_eq!(cfg, Config::default());
+    }
+
+    #[test]
+    fn a_named_config_file_replaces_the_default_one() {
+        assert_eq!(
+            config_path_from(Some("/try/config.toml".into())),
+            PathBuf::from("/try/config.toml")
+        );
+        assert!(config_path_from(Some("".into())).ends_with("ctx/config.toml"));
+        assert!(config_path_from(None).ends_with("ctx/config.toml"));
     }
 
     #[test]
