@@ -75,14 +75,12 @@ fn config_err<T>(message: impl Into<String>) -> Result<T, ConfigError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StatusBuiltin {
     Agent,
-    GitHub,
+    Pr,
 }
 
 impl StatusBuiltin {
-    const ALL: &[(&str, StatusBuiltin)] = &[
-        ("agent", StatusBuiltin::Agent),
-        ("github", StatusBuiltin::GitHub),
-    ];
+    const ALL: &[(&str, StatusBuiltin)] =
+        &[("agent", StatusBuiltin::Agent), ("pr", StatusBuiltin::Pr)];
 
     pub fn parse(raw: &str) -> Option<StatusBuiltin> {
         Self::ALL
@@ -543,12 +541,9 @@ mod tests {
 
     #[test]
     fn status_interval_override() {
-        let cfg = load("[[status]]\nname = \"ci\"\nbuiltin = \"github\"\ninterval = 60").unwrap();
+        let cfg = load("[[status]]\nname = \"ci\"\nbuiltin = \"pr\"\ninterval = 60").unwrap();
 
-        assert_eq!(
-            cfg.status,
-            vec![column("ci", None, Some("github"), Some(60.0))]
-        );
+        assert_eq!(cfg.status, vec![column("ci", None, Some("pr"), Some(60.0))]);
     }
 
     #[test]
@@ -576,7 +571,7 @@ mod tests {
     #[test]
     fn status_rejects_duplicate_names() {
         let text = "[[status]]\nname = \"ci\"\ncommand = \"true\"\n\n\
-                    [[status]]\nname = \"ci\"\nbuiltin = \"github\"";
+                    [[status]]\nname = \"ci\"\nbuiltin = \"pr\"";
 
         assert!(err(text).contains("unique"));
     }

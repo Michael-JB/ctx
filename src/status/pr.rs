@@ -5,9 +5,9 @@ use crate::contexts::{Checkout, Context};
 use crate::forge;
 
 /// The latest pull request of the checkout's branch.
-pub struct GitHub;
+pub struct Pr;
 
-impl Source for GitHub {
+impl Source for Pr {
     // Stays well inside the forge's API rate limits.
     fn default_interval(&self) -> f64 {
         30.0
