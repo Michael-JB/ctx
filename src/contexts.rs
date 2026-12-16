@@ -26,6 +26,15 @@ pub struct Context {
 }
 
 impl Context {
+    /// The rows a listing shows for this context: one per checkout, or one
+    /// row without a checkout if the context has none.
+    pub fn rows(&self) -> Vec<Option<&Checkout>> {
+        if self.checkouts.is_empty() {
+            return vec![None];
+        }
+        self.checkouts.iter().map(Some).collect()
+    }
+
     /// The repos checked out here, for display.
     pub fn repos(&self) -> String {
         self.checkouts

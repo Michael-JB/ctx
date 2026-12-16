@@ -46,6 +46,10 @@ const SPINNER_FRAMES: [char; 4] = ['|', '/', '-', '\\'];
 
 const STATUS_POLL_SECONDS: f64 = 2.0;
 
+// Where the contexts panel's STATUS column sits; the configured status
+// columns follow it.
+const STATUS_COLUMN: usize = 3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Panel {
     Contexts,
@@ -127,6 +131,9 @@ impl CellValue {
 #[derive(Debug, Clone)]
 struct TableRow {
     key: String,
+    // Rows of one group are adjacent. Values shared by the group are shown
+    // on its first row only.
+    group: String,
     cells: Vec<CellValue>,
     // Painted dimmed, to let rows of current interest stand out.
     dim: bool,
@@ -135,6 +142,8 @@ struct TableRow {
 /// A panel's table: keyed rows plus a cursor, ratatui-agnostic for tests.
 struct PanelTable {
     headers: Vec<String>,
+    // The columns a group's rows share, shown on its first row only.
+    shared: Vec<usize>,
     rows: Vec<TableRow>,
     cursor: usize,
     view: TableState,
@@ -146,6 +155,7 @@ impl PanelTable {
     fn new(headers: Vec<String>) -> PanelTable {
         PanelTable {
             headers,
+            shared: Vec::new(),
             rows: Vec::new(),
             cursor: 0,
             view: TableState::default(),
@@ -159,8 +169,10 @@ impl PanelTable {
     }
 
     fn add_row(&mut self, key: impl Into<String>, cells: Vec<CellValue>) -> &mut TableRow {
+        let key = key.into();
         self.rows.push(TableRow {
-            key: key.into(),
+            group: key.clone(),
+            key,
             cells,
             dim: false,
         });
@@ -171,16 +183,56 @@ impl PanelTable {
         self.rows.len()
     }
 
+    /// The first row of the group `row` belongs to.
+    fn group_start(&self, row: usize) -> usize {
+        let mut start = row;
+        while start > 0 && self.rows[start - 1].group == self.rows[row].group {
+            start -= 1;
+        }
+        start
+    }
+
+    /// Whether `row` belongs to the group under the cursor.
+    fn in_cursor_group(&self, row: usize) -> bool {
+        self.rows
+            .get(self.cursor)
+            .is_some_and(|cursor| cursor.group == self.rows[row].group)
+    }
+
+    /// Put the cursor on the group that contains `row`. A group is always
+    /// selected as a whole.
     fn move_cursor(&mut self, row: isize) {
         if self.rows.is_empty() {
             self.cursor = 0;
             return;
         }
-        self.cursor = row.clamp(0, self.rows.len() as isize - 1) as usize;
+        let row = row.clamp(0, self.rows.len() as isize - 1) as usize;
+        self.cursor = self.group_start(row);
     }
 
+    /// Move the cursor by `groups` groups, stopping at either end.
+    fn step(&mut self, groups: isize) {
+        for _ in 0..groups.unsigned_abs() {
+            let next = if groups > 0 {
+                let Some(past) =
+                    (self.cursor..self.rows.len()).find(|row| !self.in_cursor_group(*row))
+                else {
+                    return;
+                };
+                past
+            } else if self.cursor == 0 {
+                return;
+            } else {
+                self.cursor - 1
+            };
+            self.move_cursor(next as isize);
+        }
+    }
+
+    /// The key of the group under the cursor. For a row without a group,
+    /// this is the row's own key.
     fn selected_key(&self) -> Option<&str> {
-        self.rows.get(self.cursor).map(|row| row.key.as_str())
+        self.rows.get(self.cursor).map(|row| row.group.as_str())
     }
 
     fn update_cell(&mut self, key: &str, column: usize, cell: CellValue) {
@@ -188,9 +240,36 @@ impl PanelTable {
     }
 
     fn cursor_to_key(&mut self, key: &str) {
-        if let Some(index) = self.rows.iter().position(|row| row.key == key) {
-            self.cursor = index;
+        if let Some(index) = self.rows.iter().position(|row| row.group == key) {
+            self.cursor = self.group_start(index);
         }
+    }
+}
+
+// A one-line summary lists at most this many repos by name.
+const SUMMARY_REPOS: usize = 3;
+
+/// A context's repos on one line. Up to `SUMMARY_REPOS` are all listed.
+/// With more, the first ones are listed, followed by the count of the rest.
+fn repo_summary(ctx: &Context) -> String {
+    let repos: Vec<&str> = ctx.checkouts.iter().map(|c| c.repo.as_str()).collect();
+    if repos.len() <= SUMMARY_REPOS {
+        return repos.join(", ");
+    }
+    format!(
+        "{} +{}",
+        repos[..SUMMARY_REPOS - 1].join(", "),
+        repos.len() - (SUMMARY_REPOS - 1)
+    )
+}
+
+/// The key of a contexts-panel row. Status updates for a checkout use it
+/// to find the row. It is the context's name for the context's first row,
+/// and `<name>/<repo>` for its other rows.
+fn row_key(ctx: &Context, index: usize, checkout: Option<&Checkout>) -> String {
+    match checkout {
+        Some(checkout) if index > 0 => format!("{}/{}", ctx.name, checkout.repo),
+        _ => ctx.name.clone(),
     }
 }
 
@@ -365,6 +444,16 @@ impl CtxTui {
             "STATUS".to_string(),
         ];
         contexts_headers.extend(status_names);
+        let mut contexts = PanelTable::new(contexts_headers);
+        contexts.shared = std::iter::once(0)
+            .chain(
+                cfg.status
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, column)| status::context_scoped(column))
+                    .map(|(index, _)| STATUS_COLUMN + 1 + index),
+            )
+            .collect();
         let now = Instant::now();
         let intervals = 1 + cfg.status.len();
         CtxTui {
@@ -374,7 +463,7 @@ impl CtxTui {
             tx,
             rx,
             panel: Panel::Contexts,
-            contexts: PanelTable::new(contexts_headers),
+            contexts,
             repos: PanelTable::new(vec!["NAME".to_string(), "URL".to_string()]),
             archived: PanelTable::new(vec![
                 "NAME".to_string(),
@@ -464,25 +553,29 @@ impl CtxTui {
             ctxs.insert(0, ctx);
         }
         for (index, ctx) in ctxs.iter().enumerate() {
-            let name_style = (current.is_some() && index == 0).then_some("bold bright_green");
-            let mut cells = vec![
-                CellValue::styled(&ctx.name, name_style),
-                CellValue::plain(ctx.repos()),
-                CellValue::plain(
-                    ctx.checkouts
-                        .first()
-                        .map(|checkout| checkout::current_branch(&checkout.path))
-                        .unwrap_or_default(),
-                ),
-            ];
-            cells.extend(std::iter::repeat_with(CellValue::default).take(blanks));
             let attached = current.is_some() && index == 0;
-            self.contexts.add_row(&ctx.name, cells).dim = !attached && contexts::is_stale(ctx, now);
+            let name_style = attached.then_some("bold bright_green");
+            let dim = !attached && contexts::is_stale(ctx, now);
+            for (row, checkout) in ctx.rows().into_iter().enumerate() {
+                let mut cells = vec![
+                    CellValue::styled(&ctx.name, name_style),
+                    CellValue::plain(checkout.map(|c| c.repo.as_str()).unwrap_or_default()),
+                    CellValue::plain(
+                        checkout
+                            .map(|c| checkout::current_branch(&c.path))
+                            .unwrap_or_default(),
+                    ),
+                ];
+                cells.extend(std::iter::repeat_with(CellValue::default).take(blanks));
+                let added = self.contexts.add_row(row_key(ctx, row, checkout), cells);
+                added.group = ctx.name.clone();
+                added.dim = dim;
+            }
         }
         // Land the cursor on the most recent other context: the common reason
         // to open the TUI is switching away, not reopening the same session.
-        if current.is_some() && self.contexts.row_count() > 1 {
-            self.contexts.move_cursor(1);
+        if current.is_some() && ctxs.len() > 1 {
+            self.contexts.move_cursor(ctxs[0].rows().len() as isize);
         }
         self.repos.clear();
         let default = repos::default_repo(&self.cfg);
@@ -527,7 +620,7 @@ impl CtxTui {
                 &ctx.name,
                 vec![
                     CellValue::plain(&ctx.name),
-                    CellValue::plain(ctx.repos()),
+                    CellValue::plain(repo_summary(&ctx)),
                     // Blank for archives predating the stamp.
                     contexts::archived_at(&ctx)
                         .map(CellValue::since)
@@ -588,17 +681,37 @@ impl CtxTui {
             };
             let ctxs = contexts::list_contexts(&cfg);
             std::thread::scope(|scope| {
+                // A context-scoped column is fetched once per context.
+                // A checkout-scoped column is fetched once per row.
+                let shared = index > 0 && status::context_scoped(&cfg.status[index - 1]);
                 for ctx in &ctxs {
-                    let tx = tx.clone();
-                    let cfg = &cfg;
-                    scope.spawn(carry_env(move || {
-                        let cell = fetch_cell(cfg, ctx, index);
-                        let _ = tx.send(Event::Cell {
-                            key: ctx.name.clone(),
-                            column: index,
-                            cell,
-                        });
-                    }));
+                    let rows: Vec<(String, Option<&Checkout>)> = ctx
+                        .rows()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(row, checkout)| (row_key(ctx, row, checkout), checkout))
+                        .collect();
+                    let fetches: Vec<(Vec<String>, Option<&Checkout>)> = if shared {
+                        vec![(rows.into_iter().map(|(key, _)| key).collect(), None)]
+                    } else {
+                        rows.into_iter()
+                            .map(|(key, checkout)| (vec![key], checkout))
+                            .collect()
+                    };
+                    for (keys, checkout) in fetches {
+                        let tx = tx.clone();
+                        let cfg = &cfg;
+                        scope.spawn(carry_env(move || {
+                            let cell = fetch_cell(cfg, ctx, checkout, index);
+                            for key in keys {
+                                let _ = tx.send(Event::Cell {
+                                    key,
+                                    column: index,
+                                    cell: cell.clone(),
+                                });
+                            }
+                        }));
+                    }
                 }
             });
         });
@@ -696,9 +809,10 @@ impl CtxTui {
                 if let Some(filter) = &mut self.filter
                     && filter.target == Panel::Contexts
                 {
-                    update_cell(&mut filter.rows, &key, 3 + column, cell.clone());
+                    update_cell(&mut filter.rows, &key, STATUS_COLUMN + column, cell.clone());
                 }
-                self.contexts.update_cell(&key, 3 + column, cell);
+                self.contexts
+                    .update_cell(&key, STATUS_COLUMN + column, cell);
             }
             Event::ColumnDone(index) => {
                 self.fetching.remove(&index);
@@ -792,12 +906,10 @@ impl CtxTui {
             KeyCode::Tab => self.panel = self.panel.cycle(1),
             KeyCode::Char('l') | KeyCode::Right => self.panel = self.panel.cycle(1),
             KeyCode::Char('j') | KeyCode::Down => {
-                let table = self.table_mut(self.panel);
-                table.move_cursor(table.cursor as isize + 1);
+                self.table_mut(self.panel).step(1);
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                let table = self.table_mut(self.panel);
-                table.move_cursor(table.cursor as isize - 1);
+                self.table_mut(self.panel).step(-1);
             }
             KeyCode::Char('g') | KeyCode::Home => self.table_mut(self.panel).move_cursor(0),
             KeyCode::Char('G') | KeyCode::End => {
@@ -1047,12 +1159,10 @@ impl CtxTui {
                 }
             }
             MouseEventKind::ScrollDown if self.modal.is_none() && !self.filter_editing() => {
-                let table = self.table_mut(self.panel);
-                table.move_cursor(table.cursor as isize + 1);
+                self.table_mut(self.panel).step(1);
             }
             MouseEventKind::ScrollUp if self.modal.is_none() && !self.filter_editing() => {
-                let table = self.table_mut(self.panel);
-                table.move_cursor(table.cursor as isize - 1);
+                self.table_mut(self.panel).step(-1);
             }
             _ => {}
         }
@@ -1736,9 +1846,18 @@ impl CtxTui {
         let tx = self.tx.clone();
         self.workers += 1;
         spawn_worker(move || {
-            let alert = match ctx.checkouts.first() {
-                Some(checkout) => open_pr(checkout).err(),
-                None => Some(format!("{} holds no repo", ctx.name)),
+            let failures: Vec<String> = ctx
+                .checkouts
+                .iter()
+                .filter_map(|checkout| open_pr(checkout).err())
+                .collect();
+            // It is normal that some repos of a context have no PR.
+            let alert = if ctx.checkouts.is_empty() {
+                Some(format!("{} has no repos", ctx.name))
+            } else if failures.len() == ctx.checkouts.len() {
+                Some(failures.join("\n"))
+            } else {
+                None
             };
             let _ = tx.send(Event::Worker(WorkerDone {
                 alert,
@@ -1747,9 +1866,6 @@ impl CtxTui {
             }));
         });
     }
-
-    // ------------------------------------------------------------------
-    // Filter
 
     fn action_filter(&mut self) {
         if self.filter.is_some() {
@@ -1801,8 +1917,7 @@ impl CtxTui {
     fn filter_cursor(&mut self, step: isize) {
         if let Some(filter) = &self.filter {
             let target = filter.target;
-            let table = self.table_mut(target);
-            table.move_cursor(table.cursor as isize + step);
+            self.table_mut(target).step(step);
         }
     }
 
@@ -1995,24 +2110,6 @@ impl CtxTui {
         if busy {
             base = base.add_modifier(Modifier::DIM);
         }
-        let rows: Vec<Row> = table
-            .rows
-            .iter()
-            .map(|row| {
-                let base = if row.dim {
-                    base.add_modifier(Modifier::DIM)
-                } else {
-                    base
-                };
-                Row::new(row.cells.iter().map(|cell| {
-                    let mut style = base;
-                    if let Some(name) = cell.style {
-                        style = style.patch(status_style(name));
-                    }
-                    TableCell::from(cell.text_at(now)).style(style)
-                }))
-            })
-            .collect();
         // lazygit-style selection: only the focused panel shows its cursor;
         // bright-bold status colours keep their contrast on it.
         let highlight = if focused {
@@ -2022,6 +2119,33 @@ impl CtxTui {
         } else {
             Style::default()
         };
+        let rows: Vec<Row> = table
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                // The widget highlights the cursor's row. The other rows of the
+                // group are styled here to match.
+                let grouped = index != table.cursor && table.in_cursor_group(index);
+                let base = if row.dim {
+                    base.add_modifier(Modifier::DIM)
+                } else {
+                    base
+                };
+                let continues = index > 0 && table.rows[index - 1].group == row.group;
+                Row::new(row.cells.iter().enumerate().map(|(column, cell)| {
+                    if continues && table.shared.contains(&column) {
+                        return TableCell::from("");
+                    }
+                    let mut style = base;
+                    if let Some(name) = cell.style {
+                        style = style.patch(status_style(name));
+                    }
+                    TableCell::from(cell.text_at(now)).style(style)
+                }))
+                .style(if grouped { highlight } else { Style::default() })
+            })
+            .collect();
         table
             .view
             .select((!table.rows.is_empty()).then_some(table.cursor));
@@ -2060,7 +2184,7 @@ impl CtxTui {
         let bindings: &[(&str, &str)] = match self.panel {
             Panel::Contexts => &[
                 ("space", "Open"),
-                ("o", "Open PR"),
+                ("o", "Open PRs"),
                 ("d", "Archive"),
                 ("D", "Delete"),
                 ("p", "Archive stale"),
@@ -2366,8 +2490,7 @@ fn open_pr(checkout: &Checkout) -> Result<(), String> {
     Ok(())
 }
 
-fn fetch_cell(cfg: &Config, ctx: &Context, index: usize) -> CellValue {
-    let checkout = ctx.checkouts.first();
+fn fetch_cell(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>, index: usize) -> CellValue {
     if index == 0 {
         // Colour a status cell if its value is a well-known status word.
         let state = checkout
@@ -2436,7 +2559,7 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
     let panel_bindings: &[(&str, &str)] = match panel {
         Panel::Contexts => &[
             ("enter / space", "open context"),
-            ("o", "open the PR in the browser"),
+            ("o", "open the context's PRs in the browser"),
             ("n", "new context"),
             ("N", "new context from a base branch"),
             ("s", "new scratch context"),
@@ -2722,11 +2845,15 @@ mod tests {
         text
     }
 
-    fn render(app: &mut CtxTui) -> String {
+    fn render_buffer(app: &mut CtxTui) -> Buffer {
         let area = Rect::new(0, 0, 100, 30);
         let mut buffer = Buffer::empty(area);
         app.render(area, &mut buffer);
-        buffer_text(&buffer)
+        buffer
+    }
+
+    fn render(app: &mut CtxTui) -> String {
+        buffer_text(&render_buffer(app))
     }
 
     #[test]
@@ -3122,6 +3249,132 @@ mod tests {
             contexts::find_context(&env.cfg, "one").unwrap().path,
             ctx.path
         );
+    }
+
+    /// A context with two checkouts: "origin" and a second repo, "tool".
+    fn two_repo_context(env: &TestEnv, name: &str) -> Context {
+        let tool = env.make_origin("tool", false);
+        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        let ctx = create(env, "origin", name);
+        checkout::clone(&env.cfg, "tool", &ctx.path.join("tool"), name, None, None).unwrap();
+        contexts::find_context(&env.cfg, name).unwrap()
+    }
+
+    #[test]
+    fn a_context_shows_a_row_per_checkout_under_one_name() {
+        let (env, _origin) = registered();
+        two_repo_context(&env, "one");
+        let mut app = app(&env.cfg, TestMux::stub());
+        app.drain_idle();
+
+        let keys: Vec<&str> = app.contexts.rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["one", "one/tool"]);
+        let screen = render(&mut app);
+        let line = |repo: &str| {
+            screen
+                .lines()
+                .find(|line| line.contains(repo))
+                .unwrap_or_else(|| panic!("no {repo} row in:\n{screen}"))
+                .trim_start_matches('│')
+                .to_string()
+        };
+        assert!(line("origin").starts_with("one "), "{screen}");
+        // The name is shown once: the second row leaves its cell blank.
+        assert!(line("tool").starts_with("  "), "{screen}");
+    }
+
+    #[test]
+    fn a_context_s_repos_are_summed_up_past_a_few() {
+        let ctx = |repos: &[&str]| Context {
+            name: "feat".to_string(),
+            path: PathBuf::from("/w/feat"),
+            checkouts: repos
+                .iter()
+                .map(|repo| Checkout {
+                    repo: repo.to_string(),
+                    path: PathBuf::from("/w/feat").join(repo),
+                })
+                .collect(),
+        };
+
+        assert_eq!(repo_summary(&ctx(&[])), "");
+        assert_eq!(repo_summary(&ctx(&["a", "b", "c"])), "a, b, c");
+        assert_eq!(repo_summary(&ctx(&["a", "b", "c", "d", "e"])), "a, b +3");
+    }
+
+    #[test]
+    fn the_cursor_moves_a_context_at_a_time() {
+        let (env, _origin) = registered();
+        create(&env, "origin", "solo");
+        let ctx = two_repo_context(&env, "one");
+        let mut app = app(&env.cfg, TestMux::stub());
+        // one (two rows) was touched last, so it lists first.
+        assert_eq!(app.selected_context(), Some(ctx));
+
+        app.key(KeyCode::Char('j'));
+        assert_eq!(app.contexts.selected_key(), Some("solo"));
+        app.key(KeyCode::Char('j'));
+        assert_eq!(app.contexts.selected_key(), Some("solo"));
+        app.key(KeyCode::Char('k'));
+        assert_eq!(app.contexts.selected_key(), Some("one"));
+        app.key(KeyCode::Char('G'));
+        assert_eq!(app.contexts.selected_key(), Some("solo"));
+    }
+
+    #[test]
+    fn every_row_of_the_cursor_s_context_is_highlighted() {
+        let (env, _origin) = registered();
+        two_repo_context(&env, "one");
+        let mut app = app(&env.cfg, TestMux::stub());
+        app.drain_idle();
+
+        assert!(app.contexts.in_cursor_group(0) && app.contexts.in_cursor_group(1));
+        let buffer = render_buffer(&mut app);
+        let selection = theme_color(&env.cfg.theme.selection);
+        let highlighted = (0..buffer.area.height)
+            .filter(|y| buffer[(2, *y)].bg == selection)
+            .count();
+        assert_eq!(highlighted, 2);
+    }
+
+    #[test]
+    fn o_opens_the_pr_of_every_checkout() {
+        let (env, _origin) = registered();
+        two_repo_context(&env, "one");
+        let log = env.root().join("gh-cwd");
+        let _gh = env.fake_cli("gh", &format!("pwd >> {}", log.display()));
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.key(KeyCode::Char('o'));
+        app.drain_idle();
+
+        let seen = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            seen.contains("/one/origin") && seen.contains("/one/tool"),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_shared_status_column_fills_every_row_of_its_context() {
+        let (env, _origin) = registered();
+        let ctx = two_repo_context(&env, "one");
+        std::fs::write(status::agent_status_file(&ctx.path), "blocked\n").unwrap();
+        let mut cfg = env.cfg.clone();
+        cfg.status = vec![crate::config::StatusColumn {
+            name: "agent".to_string(),
+            command: None,
+            builtin: Some("agent".to_string()),
+            interval: None,
+        }];
+        let mut app = app(&cfg, TestMux::stub());
+        app.drain_idle();
+
+        for row in &app.contexts.rows {
+            assert_eq!(row.cells[STATUS_COLUMN + 1].text, "blocked");
+        }
+        // Shown on the first row only: the value is the same for all rows.
+        assert_eq!(render(&mut app).matches("blocked").count(), 1);
     }
 
     #[test]
@@ -4339,7 +4592,7 @@ mod tests {
         let text = render(&mut app);
 
         assert!(text.contains("Keybindings (contexts)"));
-        assert!(text.contains("open the PR in the browser"));
+        assert!(text.contains("open the context's PRs in the browser"));
         assert!(text.contains("rename context"));
         app.key(KeyCode::Esc);
         assert!(app.modal.is_none());
