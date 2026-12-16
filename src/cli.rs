@@ -9,6 +9,7 @@ use crate::contexts;
 use crate::dates;
 use crate::errors::{CtxError, Result, msg};
 use crate::layout::accepted_keys;
+use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::{Multiplexer, get_multiplexer};
 use crate::repos;
 use crate::status;
@@ -18,6 +19,12 @@ use crate::{claude_hook, claude_trust};
 pub struct Deps {
     pub cfg: Config,
     pub mux: std::sync::Arc<dyn Multiplexer>,
+}
+
+impl Deps {
+    fn lifecycle(&self) -> Lifecycle<'_> {
+        Lifecycle::new(&self.cfg, self.mux.as_ref())
+    }
 }
 
 /// Both output streams, injectable so tests can capture them.
@@ -202,18 +209,18 @@ fn parse_assignments(cfg: &Config, assignments: &[String]) -> Result<HashMap<Str
 }
 
 /// Parse repo arguments. Each argument is a comma-separated list of repos.
-fn parse_specs(repos: &[String]) -> Vec<contexts::RepoSpec> {
+fn parse_specs(repos: &[String]) -> Vec<lifecycle::RepoSpec> {
     repos
         .iter()
         .flat_map(|list| list.split(','))
-        .map(contexts::RepoSpec::parse)
+        .map(lifecycle::RepoSpec::parse)
         .collect()
 }
 
 fn create_and_open(
     deps: &Deps,
     io: &mut Io,
-    specs: &[contexts::RepoSpec],
+    specs: &[lifecycle::RepoSpec],
     name: Option<String>,
     session: SessionArgs,
 ) -> Result<()> {
@@ -222,12 +229,13 @@ fn create_and_open(
         Some(name) => name,
         None => contexts::random_name(&deps.cfg)?,
     };
-    let ctx = contexts::create(&deps.cfg, specs, &name, &contexts::Refreshes::new())?;
+    let lifecycle = deps.lifecycle();
+    let ctx = lifecycle.create(specs, &name, &lifecycle::Refreshes::new())?;
     writeln!(io.out, "created {} at {}", ctx.name, ctx.path.display())?;
     if session.detach {
-        deps.mux.create(&ctx, Some(&values))?;
+        lifecycle.start(&ctx, Some(&values))?;
     } else {
-        deps.mux.open(&ctx, Some(&values))?;
+        lifecycle.open(&ctx, Some(&values))?;
     }
     Ok(())
 }
@@ -235,7 +243,8 @@ fn create_and_open(
 fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
     let ctx = contexts::find_context(&deps.cfg, name)?;
     let specs = parse_specs(&[repos.to_string()]);
-    contexts::add_checkouts(&deps.cfg, &ctx, &specs, &contexts::Refreshes::new())?;
+    deps.lifecycle()
+        .add_repos(&ctx, &specs, &lifecycle::Refreshes::new())?;
     for spec in &specs {
         writeln!(
             io.out,
@@ -250,11 +259,11 @@ fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
 
 fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
+    // Print before opening: an attach only returns when the user detaches.
     if contexts::is_archived(&ctx) {
-        contexts::unarchive_context(&ctx)?;
         writeln!(io.out, "unarchived {}", ctx.name)?;
     }
-    deps.mux.open(&ctx, None)?;
+    deps.lifecycle().open(&ctx, None)?;
     Ok(())
 }
 
@@ -771,7 +780,7 @@ mod tests {
     }
 
     fn create(deps: &Deps, name: &str) -> Context {
-        contexts::create_context(&deps.cfg, "origin", name, None).unwrap()
+        lifecycle::create_context(&deps.cfg, "origin", name, None).unwrap()
     }
 
     #[test]

@@ -267,7 +267,7 @@ mod tests {
     #[test]
     fn nothing_is_pending_in_a_fresh_install() {
         let env = registered();
-        contexts::create_context(&env.cfg, "origin", "feat", None).unwrap();
+        crate::lifecycle::create_context(&env.cfg, "origin", "feat", None).unwrap();
 
         assert!(!pending(&env.cfg));
         assert_eq!(migrate(&env.cfg).unwrap(), Outcome::default());

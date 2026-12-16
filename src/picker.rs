@@ -315,7 +315,7 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         crate::repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        let ctx = contexts::create_context(&env.cfg, "origin", "feat", None).unwrap();
+        let ctx = crate::lifecycle::create_context(&env.cfg, "origin", "feat", None).unwrap();
         let command: Vec<String> = ["sh", "-c", "echo \"$CTX_NAME $CTX_REPO $(pwd)\" > seen"]
             .iter()
             .map(|word| word.to_string())
