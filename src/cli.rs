@@ -101,7 +101,7 @@ enum Commands {
     Unarchive { name: String },
     /// Permanently delete archived contexts older than prune_after_days.
     Prune,
-    /// Rename a context, archived or not.
+    /// Rename a context, archived or not. Its session keeps running; its directory, branches and session keep their names.
     Rename { name: String, new_name: String },
     /// Move contexts from the directory layout used before 3.0 to the current one.
     Migrate,
@@ -462,10 +462,6 @@ fn cmd_unarchive(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
 fn cmd_rename(deps: &Deps, io: &mut Io, name: &str, new_name: &str) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
     let renamed = contexts::rename_context(&deps.cfg, &ctx, new_name)?;
-    // Kill last: killing our own session takes this process down with it.
-    if deps.mux.exists(&ctx) {
-        deps.mux.kill(&ctx)?;
-    }
     writeln!(io.out, "renamed {} to {}", ctx.name, renamed.name)?;
     Ok(())
 }
@@ -747,11 +743,11 @@ mod tests {
         }
 
         fn exists(&self, ctx: &Context) -> bool {
-            self.state().running.contains(&ctx.name.clone())
+            self.state().running.contains(&ctx.dir_name())
         }
 
         fn is_current(&self, ctx: &Context) -> bool {
-            self.state().current.as_deref() == Some(ctx.name.clone().as_str())
+            self.state().current.as_deref() == Some(ctx.dir_name().as_str())
         }
 
         fn create(
@@ -1622,7 +1618,7 @@ mod tests {
     }
 
     #[test]
-    fn rename_moves_the_context_and_kills_its_session() {
+    fn rename_keeps_the_directory_and_the_session() {
         let (_env, deps, mux) = registered();
         let ctx = create(&deps, "feat");
         mux.state().running.push("feat".to_string());
@@ -1631,34 +1627,14 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("renamed feat to better"));
-        assert_eq!(mux.state().killed, ["feat"]);
-        assert!(!ctx.path.exists());
+        assert_eq!(mux.state().running, ["feat"]);
+        assert!(mux.state().killed.is_empty());
+        let renamed = contexts::find_context(&deps.cfg, "better").unwrap();
+        assert_eq!(renamed.path, ctx.path);
         assert_eq!(
-            crate::checkout::current_branch(
-                &contexts::find_context(&deps.cfg, "better")
-                    .unwrap()
-                    .checkouts[0]
-                    .path
-            ),
+            crate::checkout::current_branch(&renamed.checkouts[0].path),
             "feat"
         );
-    }
-
-    #[test]
-    fn rename_of_the_current_context_moves_before_the_kill() {
-        let (_env, deps, mux) = registered();
-        let ctx = create(&deps, "feat");
-        {
-            let mut state = mux.state();
-            state.running.push("feat".to_string());
-            state.current = Some("feat".to_string());
-        }
-
-        let run = invoke(&["rename", "feat", "better"], &deps);
-
-        assert_eq!(run.code, 0);
-        assert!(!ctx.path.exists());
-        assert_eq!(mux.state().path_present_at_kill, Some(false));
     }
 
     #[test]

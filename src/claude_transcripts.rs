@@ -2,9 +2,9 @@
 //!
 //! Claude Code stores each directory's transcripts under a directory named
 //! after the path, and `--continue` looks there for the conversation to
-//! resume. When ctx moves a checkout, it moves the transcripts along, so the
-//! next session picks up where the last one left off. This module is the
-//! Claude Code side of that contract.
+//! resume. When the migration moves a checkout, it moves the transcripts
+//! along, so the next session picks up where the last one left off. This
+//! module is the Claude Code side of that contract.
 
 use std::path::{Path, PathBuf};
 
@@ -53,6 +53,8 @@ pub(crate) fn resolved(path: &Path) -> PathBuf {
 ///
 /// Best effort: transcripts already at `to` are left alone, and nothing
 /// here may fail the rename it follows.
+///
+/// XXX: Remove in 4.0, with the migration. Nothing else moves a checkout.
 pub fn relocate(from: &Path, to: &Path) {
     relocate_in(&projects_dir(), from, to);
 }

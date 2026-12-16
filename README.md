@@ -109,7 +109,7 @@ ctx unarchive my-cool-feature
 ctx list --archived
 ctx archive --empty
 
-# Rename a context, archived or not:
+# Rename a context, archived or not. Its session keeps running:
 ctx rename my-cool-feature better-name
 ```
 

@@ -31,7 +31,8 @@ fn session_name_budget() -> Option<usize> {
 }
 
 fn session_name(ctx: &Context) -> String {
-    let name = format!("ctx--{}", ctx.name).replace(['.', ':'], "-");
+    // Named after the directory, so that a rename leaves the session alone.
+    let name = format!("ctx--{}", ctx.dir_name()).replace(['.', ':'], "-");
     session_name_within(name, session_name_budget())
 }
 
@@ -345,10 +346,10 @@ mod tests {
     fn ctx(repo: &str, name: &str) -> Context {
         Context {
             name: name.to_string(),
-            path: PathBuf::from("/w"),
+            path: PathBuf::from("/w").join(name),
             checkouts: vec![crate::contexts::Checkout {
                 repo: repo.to_string(),
-                path: PathBuf::from("/w").join(repo),
+                path: PathBuf::from("/w").join(name).join(repo),
             }],
         }
     }
@@ -490,7 +491,7 @@ mod tests {
         // tabs of the current session instead of creating one.
         // What it does see is where the context keeps its environment.
         let seen = std::fs::read_to_string(&env_log).unwrap_or_default();
-        assert_eq!(seen.trim(), "CTX_ENV=/w/.ctx/env.sh");
+        assert_eq!(seen.trim(), "CTX_ENV=/w/a/.ctx/env.sh");
     }
 
     #[test]
@@ -538,7 +539,7 @@ mod tests {
             &content[args_start..content[args_start..].find('"').unwrap() + args_start];
         let script = std::fs::read_to_string(script_path).unwrap();
         assert!(script.contains("ctx builtin claude trust; "));
-        assert!(script.contains(" exec claude '\"'\"'explore x'\"'\"' --add-dir /w/repo"));
+        assert!(script.contains(" exec claude '\"'\"'explore x'\"'\"' --add-dir /w/a/repo"));
     }
 
     #[test]

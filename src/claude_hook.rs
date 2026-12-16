@@ -70,6 +70,7 @@ mod tests {
     fn context() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join(".ctx")).unwrap();
+        std::fs::write(dir.path().join(".ctx").join("name"), "feat").unwrap();
         let path = dir.path().to_path_buf();
         (dir, path)
     }

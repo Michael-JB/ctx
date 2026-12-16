@@ -1514,13 +1514,7 @@ impl CtxTui {
                 if value == ctx.name {
                     return;
                 }
-                let panel = if contexts::is_archived(&ctx) {
-                    Panel::Archived
-                } else {
-                    Panel::Contexts
-                };
-                self.start_busy(panel);
-                self.teardown_worker(ctx, Teardown::Rename(value));
+                self.rename(&ctx, &value);
             }
             PromptKind::AddRepo => {
                 // The derived name acts selected, like a generated context name.
@@ -1993,6 +1987,14 @@ impl CtxTui {
         };
         self.start_busy(Panel::Contexts);
         self.teardown_worker(ctx, Teardown::Archive);
+    }
+
+    fn rename(&mut self, ctx: &Context, name: &str) {
+        let renamed = contexts::rename_context(&self.cfg, ctx, name);
+        self.reload();
+        if let Err(err) = renamed {
+            self.alert(err.to_string());
+        }
     }
 
     fn teardown_worker(&mut self, ctx: Context, mode: Teardown) {
@@ -2614,11 +2616,10 @@ impl CtxTui {
 enum Teardown {
     Archive,
     Delete,
-    Rename(String),
 }
 
-/// Move a context out from under its session and kill the session; a
-/// delete yields the renamed-away checkout still to reclaim.
+/// Archive or delete a context and kill its session. A delete yields the
+/// renamed-away directory still to reclaim.
 fn teardown(
     cfg: &Config,
     mux: &dyn Multiplexer,
@@ -2636,7 +2637,6 @@ fn teardown(
     let removed = match mode {
         Teardown::Archive => contexts::archive_context(ctx).map(|()| None),
         Teardown::Delete => contexts::stage_removal(ctx).map(Some),
-        Teardown::Rename(name) => contexts::rename_context(cfg, ctx, &name).map(|_| None),
     };
     if mux.exists(ctx) {
         mux.kill(ctx)?;
@@ -2870,7 +2870,6 @@ mod tests {
     #[derive(Default)]
     struct MuxState {
         calls: Vec<(String, String)>,
-        path_present_at_kill: Option<bool>,
     }
 
     /// Test double: canned exists()/is_current() answers, recorded calls.
@@ -2912,7 +2911,7 @@ mod tests {
         }
 
         fn is_current(&self, ctx: &Context) -> bool {
-            self.current.as_deref() == Some(ctx.name.as_str())
+            self.current.as_deref() == Some(ctx.dir_name().as_str())
         }
 
         fn create(
@@ -2938,7 +2937,6 @@ mod tests {
 
         fn kill(&self, ctx: &Context) -> Result<(), MultiplexerError> {
             let mut state = self.state.lock().unwrap();
-            state.path_present_at_kill = Some(ctx.path.exists());
             state.calls.push(("kill".to_string(), ctx.name.clone()));
             Ok(())
         }
@@ -4220,7 +4218,7 @@ mod tests {
     }
 
     #[test]
-    fn renaming_moves_the_context_and_kills_its_session() {
+    fn renaming_keeps_the_directory_and_the_session() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         let mux = TestMux::recording(None);
@@ -4229,16 +4227,16 @@ mod tests {
         submit_rename(&mut app, "two");
         app.drain_idle();
 
-        assert!(!ctx.path.exists());
         let renamed = contexts::find_context(&env.cfg, "two").unwrap();
+        assert_eq!(renamed.path, ctx.path);
         assert_eq!(checkout::current_branch(&renamed.checkouts[0].path), "one");
-        assert_eq!(mux.calls(), [("kill".to_string(), "one".to_string())]);
+        assert!(mux.calls().is_empty());
         assert_eq!(app.contexts.selected_key(), Some("two"));
         assert!(app.busy.is_empty());
     }
 
     #[test]
-    fn renaming_the_current_context_switches_away_then_kills() {
+    fn renaming_the_current_context_keeps_its_session() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
             create(&env, "origin", name);
@@ -4251,18 +4249,7 @@ mod tests {
         submit_rename(&mut app, "three");
         app.drain_idle();
 
-        assert_eq!(
-            mux.calls(),
-            [
-                ("open".to_string(), "two".to_string()),
-                ("kill".to_string(), "one".to_string()),
-            ]
-        );
-        assert_eq!(
-            mux.state.lock().unwrap().path_present_at_kill,
-            Some(false),
-            "the move must come before the kill"
-        );
+        assert!(mux.calls().is_empty());
         assert!(contexts::find_context(&env.cfg, "three").is_ok());
     }
 
