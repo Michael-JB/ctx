@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::config::Config;
 use crate::contexts::{Context, meta_dir};
 use crate::errors::Result;
-use crate::shellrun::quote;
+use crate::proc::quote;
 
 /// The environment variable set in a context's session. Its value is the
 /// path of the context's file.

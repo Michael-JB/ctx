@@ -188,12 +188,14 @@ fn migrate_root(cfg: &Config, root: &Path, outcome: &mut Outcome) -> Result<()> 
             }
             std::fs::create_dir_all(&stage_dir)?;
             stage(&clone, &repo, &stage_dir)?;
-            // Agents key their per-directory state by the live path, also for
+            // A builtin may key state of its own by the live path, also for
             // archived contexts. That path was the clone and is now the context.
-            crate::builtins::directory_moved(
-                &cfg.contexts_dir.join(&repo).join(&context),
-                &cfg.contexts_dir.join(&context),
-            );
+            for builtin in crate::builtins::all() {
+                builtin.directory_moved(
+                    &cfg.contexts_dir.join(&repo).join(&context),
+                    &cfg.contexts_dir.join(&context),
+                );
+            }
         }
         // If a context was not migrated, keep the repo directory in place so
         // the next run finds it.
@@ -494,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    fn the_agent_state_follows_the_context() {
+    fn a_builtin_s_state_follows_the_context() {
         let env = registered();
         let claude_dir = env.root().join("claude");
         let _config_dir = crate::proc::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());

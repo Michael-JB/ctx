@@ -47,6 +47,18 @@ pub(crate) fn env_vars() -> BTreeMap<String, String> {
     env
 }
 
+/// POSIX shell quoting with Python shlex.quote's exact output shape.
+pub fn quote(s: &str) -> String {
+    if s.is_empty() {
+        return "''".to_string();
+    }
+    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    if s.chars().all(safe) {
+        return s.to_string();
+    }
+    format!("'{}'", s.replace('\'', r#"'"'"'"#))
+}
+
 #[cfg(test)]
 pub use test_env::{EnvGuard, fake_cli, push_env};
 
@@ -150,5 +162,18 @@ mod test_env {
             EXTRA_ENV.with(|extra| *extra.borrow_mut() = snapshot);
             f()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_matches_python_shlex() {
+        assert_eq!(quote(""), "''");
+        assert_eq!(quote("plain-word_1.txt"), "plain-word_1.txt");
+        assert_eq!(quote("two words"), "'two words'");
+        assert_eq!(quote("it's"), r#"'it'"'"'s'"#);
     }
 }

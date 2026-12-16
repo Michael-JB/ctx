@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::builtins::Place;
 use crate::checkout;
 use crate::config::Config;
 use crate::contexts::{self, Context};
@@ -139,7 +140,7 @@ impl<'a> Lifecycle<'a> {
             .map(|checkout| checkout.path.clone())
             .collect();
         for builtin in crate::layout::builtins_used(&self.cfg.layout) {
-            crate::builtins::checkouts_added(builtin, &added);
+            builtin.checkouts_added(&added);
         }
         cloned?;
         Ok(grown)
@@ -191,12 +192,17 @@ impl<'a> Lifecycle<'a> {
         {
             env.push((crate::config::CONFIG_VARIABLE.to_string(), config));
         }
+        let place = Place {
+            dir: ctx.path.clone(),
+            checkouts: ctx.checkouts.iter().map(|c| c.path.clone()).collect(),
+            env_file: crate::envfile::context_file(&ctx.path),
+        };
         Session {
             // The directory name, so that a rename leaves the session alone.
             key: ctx.dir_name(),
             cwd: ctx.path.clone(),
             env,
-            layout: crate::builtins::resolve_layout(&self.cfg.layout, launch, ctx),
+            layout: crate::layout::resolve_layout(&self.cfg.layout, launch, &place),
         }
     }
 
@@ -1075,7 +1081,7 @@ mod tests {
     fn a_session_runs_builtin_panes_as_commands() {
         let (mut env, _origin) = registered();
         env.cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
-            builtin: Some(crate::layout::PaneBuiltin::Claude),
+            builtin: crate::builtins::find("claude"),
             ..crate::layout::Pane::default()
         });
         let ctx = create(&env, "origin", "feat");
