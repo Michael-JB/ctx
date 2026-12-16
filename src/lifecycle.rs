@@ -179,8 +179,17 @@ impl<'a> Lifecycle<'a> {
 
     /// Create the context's session without attaching to it.
     pub fn start(&self, ctx: &Context, launch: Launch) -> Result<()> {
+        self.forget_dead_session(ctx);
         self.mux.create(&self.session(ctx, launch))?;
         Ok(())
+    }
+
+    /// A session that ended without its tool noticing leaves the tool's
+    /// last status behind. It must not show as the status of a new session.
+    fn forget_dead_session(&self, ctx: &Context) {
+        if !self.mux.is_running(&ctx.dir_name()) {
+            crate::status::set_agent_status(&ctx.path, None);
+        }
     }
 
     /// Whether this process runs inside the context's session.
@@ -192,6 +201,7 @@ impl<'a> Lifecycle<'a> {
         // Before, not after: an attach that takes over the terminal only
         // returns when the user detaches.
         contexts::touch(ctx);
+        self.forget_dead_session(ctx);
         self.mux.open(&self.session(ctx, launch))?;
         Ok(())
     }
@@ -319,11 +329,12 @@ impl<'a> Lifecycle<'a> {
         failed.map(|()| count)
     }
 
-    /// Move the client to the most recent other context that has a session.
+    /// Move the client to the most recent other context with a running
+    /// session.
     /// Killing the session a client is attached to would close the client.
     fn switch_away(&self, ctx: &Context) {
         for other in contexts::list_contexts(self.cfg) {
-            if other.path == ctx.path || !self.mux.exists(&other.dir_name()) {
+            if other.path == ctx.path || !self.mux.is_running(&other.dir_name()) {
                 continue;
             }
             if self.enter(&other, Launch::Resume).is_ok() {
@@ -1276,4 +1287,20 @@ mod tests {
         assert!(left.is_empty(), "{left:?}");
     }
 
+    #[test]
+    fn a_new_session_starts_without_the_agent_status_of_a_dead_one() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "feat");
+        crate::status::set_agent_status(&ctx.path, Some("working"));
+        let mux = FakeMux::default();
+        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+
+        lifecycle.open(&ctx, Launch::Resume, || {}).unwrap();
+        assert!(!crate::status::agent_status_file(&ctx.path).exists());
+
+        // A session that exists keeps the status its tool wrote.
+        crate::status::set_agent_status(&ctx.path, Some("idle"));
+        lifecycle.open(&ctx, Launch::Resume, || {}).unwrap();
+        assert!(crate::status::agent_status_file(&ctx.path).exists());
+    }
 }

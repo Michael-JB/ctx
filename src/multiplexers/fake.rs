@@ -111,6 +111,10 @@ impl Multiplexer for FakeMux {
         self.state().running.iter().any(|running| running == key)
     }
 
+    fn is_running(&self, key: &str) -> bool {
+        self.exists(key)
+    }
+
     fn is_current(&self, key: &str) -> bool {
         self.state().current.as_deref() == Some(key)
     }

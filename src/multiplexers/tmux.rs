@@ -168,6 +168,10 @@ impl Multiplexer for TmuxMultiplexer {
             .unwrap_or(false)
     }
 
+    fn is_running(&self, key: &str) -> bool {
+        self.exists(key)
+    }
+
     fn is_current(&self, key: &str) -> bool {
         if !env_truthy("TMUX") {
             return false;

@@ -220,6 +220,10 @@ impl Multiplexer for ZellijMultiplexer {
         listing(&session_name(key)) != Listing::Absent
     }
 
+    fn is_running(&self, key: &str) -> bool {
+        listing(&session_name(key)) == Listing::Live
+    }
+
     fn is_current(&self, key: &str) -> bool {
         env_var("ZELLIJ_SESSION_NAME").as_deref() == Some(session_name(key).as_str())
     }
@@ -449,6 +453,17 @@ mod tests {
         assert_eq!(calls.len(), 2, "{calls:?}");
         assert_eq!(calls[0], "delete-session ctx--a");
         assert!(calls[1].ends_with("attach --create-background ctx--a"));
+    }
+
+    #[test]
+    fn a_dead_session_exists_but_is_not_running() {
+        let env = test_env();
+        let script = "case \"$*\" in list-sessions*) echo 'ctx--a [Created 1day ago] (EXITED - attach to resurrect)';; esac";
+        let _guard = fake_cli(env.root(), "zellij", script);
+
+        assert!(ZellijMultiplexer.exists("a"));
+        assert!(!ZellijMultiplexer.is_running("a"));
+        assert!(!ZellijMultiplexer.exists("b"));
     }
 
     #[test]

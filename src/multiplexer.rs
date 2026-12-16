@@ -52,16 +52,20 @@ pub trait Multiplexer: Send + Sync {
     /// Whether open() returns control instead of taking over the terminal.
     fn can_open_in_place(&self) -> bool;
 
-    /// Whether the session with this key exists.
+    /// Whether the multiplexer knows a session with this key: a running
+    /// one, or one that ended and that it still keeps.
     fn exists(&self, key: &str) -> bool;
+
+    /// Whether the session with this key is running.
+    fn is_running(&self, key: &str) -> bool;
 
     /// Whether this process runs inside the session with this key.
     fn is_current(&self, key: &str) -> bool;
 
-    /// Create the session without attaching, if it does not exist.
+    /// Create the session without attaching, unless it is running.
     fn create(&self, session: &Session) -> Result<(), MultiplexerError>;
 
-    /// Create the session if it does not exist, then attach to it.
+    /// Create the session unless it is running, then attach to it.
     fn open(&self, session: &Session) -> Result<(), MultiplexerError>;
 
     /// End the session with this key.
