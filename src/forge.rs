@@ -8,7 +8,7 @@ mod gitlab;
 use std::path::Path;
 use std::time::Duration;
 
-use crate::proc::{first_line, new_command};
+use crate::proc::new_command;
 
 pub trait Forge: Sync {
     /// Open the pull request of the branch checked out in `dir` in the
@@ -39,11 +39,7 @@ pub fn open_pr(dir: &Path) -> Result<(), String> {
 
 /// `Forge::pr_status` for the checkout in `dir` and its current branch.
 pub fn pr_status(dir: &Path, timeout: Duration) -> Option<String> {
-    let git = |args: &[&str]| {
-        let mut cmd = new_command("git");
-        cmd.args(args).current_dir(dir);
-        first_line(cmd, timeout)
-    };
+    let git = |args: &[&str]| crate::git::first_line(args, dir, timeout);
     let remote = git(&["remote", "get-url", "origin"])?;
     let branch = git(&["branch", "--show-current"])?;
     of(&remote).pr_status(dir, &remote, &branch, timeout)
