@@ -5,11 +5,17 @@
 //! behind the builtin's name.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use crate::contexts::Context;
 use crate::shellrun::quote;
 
-fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>) -> String {
+// The agent starts in the context's directory, the parent of the checkouts.
+// Each checkout is passed as an additional directory. This variable makes
+// Claude Code load the instruction files of additional directories too.
+const CLAUDE_ENV: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1";
+
+fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>, ctx: &Context) -> String {
     let mut command = String::from("claude");
     if let Some(args) = args
         && !args.is_empty()
@@ -25,12 +31,21 @@ fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>) -> Strin
             }
         }
     }
-    // Pre-trust the directory so the session doesn't stop at the trust dialog.
+    // Last: the flag takes every word after it.
+    if !ctx.checkouts.is_empty() {
+        command.push_str(" --add-dir");
+        for checkout in &ctx.checkouts {
+            command = format!("{command} {}", quote(&checkout.path.to_string_lossy()));
+        }
+    }
+    // Pre-trust the directories so the session doesn't stop at a trust dialog.
     // Run through `sh` so the composed line parses the same everywhere: the
     // shell that ends up reading it may not speak POSIX quoting (fish).
     format!(
         "sh -c {}",
-        quote(&format!("ctx builtin claude trust; exec {command}"))
+        quote(&format!(
+            "ctx builtin claude trust; {CLAUDE_ENV} exec {command}"
+        ))
     )
 }
 
@@ -42,6 +57,19 @@ pub fn directory_moved(from: &Path, to: &Path) {
     crate::claude_transcripts::relocate(from, to);
 }
 
+/// Prepare checkouts that were added to a running context for a builtin.
+/// The builtin's own startup step has already run in that session.
+pub fn checkouts_added(name: &str, checkouts: &[PathBuf]) {
+    if name == "claude" {
+        // Without this, Claude shows a trust dialog when it is given the directory.
+        let resolved: Vec<PathBuf> = checkouts
+            .iter()
+            .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone()))
+            .collect();
+        crate::claude_trust::trust(&resolved);
+    }
+}
+
 /// The values a builtin consumes at context creation.
 pub fn builtin_keys(name: &str) -> &'static [&'static str] {
     match name {
@@ -50,7 +78,7 @@ pub fn builtin_keys(name: &str) -> &'static [&'static str] {
     }
 }
 
-/// The command a builtin pane runs.
+/// The command a builtin pane runs in the session of `ctx`.
 ///
 /// `values` carries creation-time key=value data; None means the session
 /// is being recreated for an existing context.
@@ -58,9 +86,10 @@ pub fn builtin_command(
     name: &str,
     args: Option<&str>,
     values: Option<&HashMap<String, String>>,
+    ctx: &Context,
 ) -> String {
     match name {
-        "claude" => claude(args, values),
+        "claude" => claude(args, values, ctx),
         _ => unreachable!("unknown builtin '{name}' survived layout parsing"),
     }
 }

@@ -1,4 +1,4 @@
-//! Claude Code trust seeder: pre-trusts a directory in Claude's user config.
+//! Claude Code trust seeder: pre-trusts directories in Claude's user config.
 //!
 //! Claude Code gates each workspace behind a trust dialog and records the
 //! answer per directory in its user config; recording the answer before launch
@@ -22,16 +22,17 @@ fn config_file() -> PathBuf {
     config_file_from(config_dir.as_deref(), &crate::config::home())
 }
 
-/// Record `cwd` as trusted in Claude Code's user config.
+/// Record `dirs` as trusted in Claude Code's user config.
 ///
 /// Best effort: an unusable config is left alone, and an answer already
 /// on record is respected, whichever way — worst case the trust dialog
 /// shows, which must never break launching the agent.
-pub fn trust(cwd: &Path) {
-    trust_in(&config_file(), cwd);
+pub fn trust(dirs: &[PathBuf]) {
+    let dirs: Vec<&Path> = dirs.iter().map(PathBuf::as_path).collect();
+    trust_in(&config_file(), &dirs);
 }
 
-fn trust_in(file: &Path, cwd: &Path) {
+fn trust_in(file: &Path, dirs: &[&Path]) {
     let mut data = match std::fs::read_to_string(file) {
         Ok(text) => match serde_json::from_str::<Value>(&text) {
             Ok(Value::Object(data)) => data,
@@ -46,16 +47,22 @@ fn trust_in(file: &Path, cwd: &Path) {
     else {
         return;
     };
-    let Value::Object(entry) = projects
-        .entry(cwd.to_string_lossy().into_owned())
-        .or_insert_with(|| json!({}))
-    else {
-        return;
-    };
-    if entry.contains_key("hasTrustDialogAccepted") {
+    let mut changed = false;
+    for dir in dirs {
+        let Value::Object(entry) = projects
+            .entry(dir.to_string_lossy().into_owned())
+            .or_insert_with(|| json!({}))
+        else {
+            continue;
+        };
+        if !entry.contains_key("hasTrustDialogAccepted") {
+            entry.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
+            changed = true;
+        }
+    }
+    if !changed {
         return;
     }
-    entry.insert("hasTrustDialogAccepted".to_string(), Value::Bool(true));
     let Ok(text) = serde_json::to_string_pretty(&Value::Object(data)) else {
         return;
     };
@@ -96,7 +103,7 @@ mod tests {
         let (_dir, file) = config();
         std::fs::write(&file, r#"{"numStartups": 3, "projects": {}}"#).unwrap();
 
-        trust_in(&file, Path::new("/w/repo"));
+        trust_in(&file, &[Path::new("/w/repo")]);
 
         let data = read(&file);
         assert_eq!(
@@ -104,6 +111,22 @@ mod tests {
             json!({"hasTrustDialogAccepted": true})
         );
         assert_eq!(data["numStartups"], 3);
+    }
+
+    #[test]
+    fn trust_covers_every_directory_and_respects_answers_on_record() {
+        let (_dir, file) = config();
+        std::fs::write(
+            &file,
+            r#"{"projects": {"/w/a": {"hasTrustDialogAccepted": false}}}"#,
+        )
+        .unwrap();
+
+        trust_in(&file, &[Path::new("/w/a"), Path::new("/w/b")]);
+
+        let data = read(&file);
+        assert_eq!(data["projects"]["/w/a"]["hasTrustDialogAccepted"], false);
+        assert_eq!(data["projects"]["/w/b"]["hasTrustDialogAccepted"], true);
     }
 
     #[test]
@@ -115,7 +138,7 @@ mod tests {
         )
         .unwrap();
 
-        trust_in(&file, Path::new("/w/repo"));
+        trust_in(&file, &[Path::new("/w/repo")]);
 
         assert_eq!(
             read(&file)["projects"]["/w/repo"],
@@ -127,7 +150,7 @@ mod tests {
     fn trust_creates_a_missing_config() {
         let (_dir, file) = config();
 
-        trust_in(&file, Path::new("/w/repo"));
+        trust_in(&file, &[Path::new("/w/repo")]);
 
         assert_eq!(
             read(&file),
@@ -157,7 +180,7 @@ mod tests {
         let original = r#"{"projects": {"/w/repo": {"hasTrustDialogAccepted": false}}}"#;
         std::fs::write(&file, original).unwrap();
 
-        trust_in(&file, Path::new("/w/repo"));
+        trust_in(&file, &[Path::new("/w/repo")]);
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
     }
@@ -170,7 +193,7 @@ mod tests {
         std::fs::write(&file, "{}").unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-        trust_in(&file, Path::new("/w/repo"));
+        trust_in(&file, &[Path::new("/w/repo")]);
 
         let mode = std::fs::metadata(&file).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -181,7 +204,7 @@ mod tests {
         let (_dir, file) = config();
         std::fs::write(&file, "{not json").unwrap();
 
-        trust_in(&file, Path::new("/w/repo"));
+        trust_in(&file, &[Path::new("/w/repo")]);
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "{not json");
     }

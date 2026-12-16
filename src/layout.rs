@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use toml::{Table, Value};
 
 use crate::builtins;
+use crate::contexts::Context;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("{0}")]
@@ -179,11 +180,23 @@ pub fn accepted_keys(node: &Node) -> HashSet<&'static str> {
     }
 }
 
-/// Concretise builtin panes into command panes.
+/// The builtins the layout's panes use.
+pub fn builtins_used(node: &Node) -> HashSet<&str> {
+    match node {
+        Node::Pane(pane) => pane.builtin.as_deref().into_iter().collect(),
+        Node::Split(split) => split.panes.iter().flat_map(builtins_used).collect(),
+    }
+}
+
+/// Concretise builtin panes into command panes, for the session of `ctx`.
 ///
 /// `values` carries creation-time key=value data for the builtins; None
 /// means the session is being recreated for an existing context.
-pub fn resolve_layout(node: &Node, values: Option<&HashMap<String, String>>) -> Node {
+pub fn resolve_layout(
+    node: &Node,
+    values: Option<&HashMap<String, String>>,
+    ctx: &Context,
+) -> Node {
     match node {
         Node::Pane(pane) => match &pane.builtin {
             None => node.clone(),
@@ -192,6 +205,7 @@ pub fn resolve_layout(node: &Node, values: Option<&HashMap<String, String>>) -> 
                     builtin,
                     pane.args.as_deref(),
                     values,
+                    ctx,
                 )),
                 focus: pane.focus,
                 ..Pane::default()
@@ -202,7 +216,7 @@ pub fn resolve_layout(node: &Node, values: Option<&HashMap<String, String>>) -> 
             panes: split
                 .panes
                 .iter()
-                .map(|pane| resolve_layout(pane, values))
+                .map(|pane| resolve_layout(pane, values, ctx))
                 .collect(),
         }),
     }
@@ -374,7 +388,24 @@ mod tests {
         assert_eq!(accepted_keys(&pane("claude")), HashSet::new());
     }
 
-    const TRUST: &str = "ctx builtin claude trust";
+    const LAUNCH: &str =
+        "ctx builtin claude trust; CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 exec claude";
+
+    /// A context with one checkout per repo.
+    fn ctx(repos: &[&str]) -> Context {
+        let path = std::path::PathBuf::from("/w/feat");
+        Context {
+            name: "feat".to_string(),
+            checkouts: repos
+                .iter()
+                .map(|repo| crate::contexts::Checkout {
+                    repo: repo.to_string(),
+                    path: path.join(repo),
+                })
+                .collect(),
+            path,
+        }
+    }
 
     fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs
@@ -396,20 +427,25 @@ mod tests {
         let node = resolve_layout(
             &builtin_pane("claude", None, true),
             Some(&values(&[("prompt", "explore the bug")])),
+            &ctx(&[]),
         );
 
         let quoted_prompt = r#"'"'"'explore the bug'"'"'"#;
         assert_eq!(
             node,
-            focused_pane(&format!("sh -c '{TRUST}; exec claude {quoted_prompt}'"))
+            focused_pane(&format!("sh -c '{LAUNCH} {quoted_prompt}'"))
         );
     }
 
     #[test]
     fn resolve_claude_without_a_prompt() {
-        let node = resolve_layout(&builtin_pane("claude", None, false), Some(&values(&[])));
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Some(&values(&[])),
+            &ctx(&[]),
+        );
 
-        assert_eq!(node, pane(&format!("sh -c '{TRUST}; exec claude'")));
+        assert_eq!(node, pane(&format!("sh -c '{LAUNCH}'")));
     }
 
     #[test]
@@ -417,34 +453,73 @@ mod tests {
         let node = resolve_layout(
             &builtin_pane("claude", Some("--model opus"), false),
             Some(&values(&[])),
+            &ctx(&[]),
         );
 
-        assert_eq!(
-            node,
-            pane(&format!("sh -c '{TRUST}; exec claude --model opus'"))
-        );
+        assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --model opus'")));
     }
 
     #[test]
     fn resolve_claude_on_a_recreated_session_resumes() {
-        let node = resolve_layout(&builtin_pane("claude", None, false), None);
+        let node = resolve_layout(&builtin_pane("claude", None, false), None, &ctx(&[]));
 
-        assert_eq!(
-            node,
-            pane(&format!("sh -c '{TRUST}; exec claude --continue'"))
-        );
+        assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --continue'")));
     }
 
     #[test]
     fn resolve_claude_on_a_recreated_session_keeps_extra_args() {
-        let node = resolve_layout(&builtin_pane("claude", Some("--model opus"), false), None);
+        let node = resolve_layout(
+            &builtin_pane("claude", Some("--model opus"), false),
+            None,
+            &ctx(&[]),
+        );
+
+        assert_eq!(
+            node,
+            pane(&format!("sh -c '{LAUNCH} --model opus --continue'"))
+        );
+    }
+
+    #[test]
+    fn resolve_claude_hands_over_every_checkout_after_the_prompt() {
+        let node = resolve_layout(
+            &builtin_pane("claude", None, false),
+            Some(&values(&[("prompt", "go")])),
+            &ctx(&["api", "web"]),
+        );
 
         assert_eq!(
             node,
             pane(&format!(
-                "sh -c '{TRUST}; exec claude --model opus --continue'"
+                "sh -c '{LAUNCH} go --add-dir /w/feat/api /w/feat/web'"
             ))
         );
+    }
+
+    #[test]
+    fn resolve_claude_on_a_recreated_session_hands_over_every_checkout() {
+        let node = resolve_layout(&builtin_pane("claude", None, false), None, &ctx(&["api"]));
+
+        assert_eq!(
+            node,
+            pane(&format!(
+                "sh -c '{LAUNCH} --continue --add-dir /w/feat/api'"
+            ))
+        );
+    }
+
+    #[test]
+    fn builtins_used_lists_each_builtin_once() {
+        let node = Node::Split(Split {
+            direction: SplitDirection::Row,
+            panes: vec![
+                pane("nvim"),
+                builtin_pane("claude", None, false),
+                builtin_pane("claude", None, false),
+            ],
+        });
+
+        assert_eq!(builtins_used(&node), HashSet::from(["claude"]));
     }
 
     #[test]
@@ -454,16 +529,13 @@ mod tests {
             panes: vec![pane("nvim"), builtin_pane("claude", None, false)],
         });
 
-        let resolved = resolve_layout(&node, Some(&values(&[("prompt", "x")])));
+        let resolved = resolve_layout(&node, Some(&values(&[("prompt", "x")])), &ctx(&[]));
 
         assert_eq!(
             resolved,
             Node::Split(Split {
                 direction: SplitDirection::Column,
-                panes: vec![
-                    pane("nvim"),
-                    pane(&format!("sh -c '{TRUST}; exec claude x'"))
-                ],
+                panes: vec![pane("nvim"), pane(&format!("sh -c '{LAUNCH} x'"))],
             })
         );
     }
