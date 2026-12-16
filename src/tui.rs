@@ -2813,88 +2813,26 @@ impl<W: ratatui::widgets::Widget> RenderWidget for W {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use ratatui::buffer::Buffer;
 
     use super::*;
     use crate::config::StatusColumn;
-    use crate::multiplexer::MultiplexerError;
+    use crate::multiplexers::fake::{Call, FakeMux};
     use crate::testutil::{TestEnv, commit_file, test_env};
 
-    #[derive(Default)]
-    struct MuxState {
-        calls: Vec<(String, String)>,
-    }
-
-    /// Test double: canned exists()/is_current() answers, recorded calls.
-    struct TestMux {
-        exists: bool,
-        current: Option<String>,
-        state: Mutex<MuxState>,
-    }
-
-    impl TestMux {
-        fn stub() -> Arc<TestMux> {
-            Arc::new(TestMux {
-                exists: false,
-                current: None,
-                state: Mutex::new(MuxState::default()),
-            })
+    /// A multiplexer with a session for every live context, running inside
+    /// the session of `current`.
+    fn running(cfg: &Config, current: Option<&str>) -> FakeMux {
+        let mux = FakeMux::default();
+        {
+            let mut state = mux.state();
+            state.running = contexts::list_contexts(cfg)
+                .iter()
+                .map(Context::dir_name)
+                .collect();
+            state.current = current.map(str::to_string);
         }
-
-        fn recording(current: Option<&str>) -> Arc<TestMux> {
-            Arc::new(TestMux {
-                exists: true,
-                current: current.map(str::to_string),
-                state: Mutex::new(MuxState::default()),
-            })
-        }
-
-        fn calls(&self) -> Vec<(String, String)> {
-            self.state.lock().unwrap().calls.clone()
-        }
-    }
-
-    impl Multiplexer for TestMux {
-        fn can_open_in_place(&self) -> bool {
-            true
-        }
-
-        fn exists(&self, _ctx: &Context) -> bool {
-            self.exists
-        }
-
-        fn is_current(&self, ctx: &Context) -> bool {
-            self.current.as_deref() == Some(ctx.dir_name().as_str())
-        }
-
-        fn create(
-            &self,
-            _ctx: &Context,
-            _values: Option<&HashMap<String, String>>,
-        ) -> Result<(), MultiplexerError> {
-            Ok(())
-        }
-
-        fn attach(
-            &self,
-            ctx: &Context,
-            _values: Option<&HashMap<String, String>>,
-        ) -> Result<(), MultiplexerError> {
-            self.state
-                .lock()
-                .unwrap()
-                .calls
-                .push(("open".to_string(), ctx.name.clone()));
-            Ok(())
-        }
-
-        fn kill(&self, ctx: &Context) -> Result<(), MultiplexerError> {
-            let mut state = self.state.lock().unwrap();
-            state.calls.push(("kill".to_string(), ctx.name.clone()));
-            Ok(())
-        }
+        mux
     }
 
     fn registered() -> (TestEnv, std::path::PathBuf) {
@@ -2963,8 +2901,8 @@ mod tests {
         }
     }
 
-    fn app(cfg: &Config, mux: Arc<TestMux>) -> CtxTui {
-        let mut app = CtxTui::new(cfg.clone(), mux, false);
+    fn app(cfg: &Config, mux: FakeMux) -> CtxTui {
+        let mut app = CtxTui::new(cfg.clone(), Arc::new(mux), false);
         app.mount();
         app
     }
@@ -3000,7 +2938,7 @@ mod tests {
             contexts::create_context(&cfg, "origin", name, None).unwrap();
         }
 
-        let mut app = app(&cfg, TestMux::stub());
+        let mut app = app(&cfg, FakeMux::default());
 
         assert_eq!(app.contexts.row_count(), 2);
         assert_eq!(app.repos.row_count(), 1);
@@ -3018,7 +2956,7 @@ mod tests {
         for name in ["one", "two"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Down);
         assert_eq!(app.contexts.cursor, 1);
@@ -3048,7 +2986,7 @@ mod tests {
     fn tab_cycles_panels_like_textual_focus() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Tab);
         assert_eq!(app.panel, Panel::Repos);
@@ -3077,7 +3015,7 @@ mod tests {
     fn alerts_show_bracketed_error_text_verbatim() {
         // Errors often quote a git command; its brackets must render as text.
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         let message = "Command '[git, -c, http.lowSpeedLimit=1000, fetch, origin]' failed";
 
         app.alert(message);
@@ -3093,13 +3031,13 @@ mod tests {
             create(&env, "origin", name);
         }
         let ctx = contexts::find_context(&env.cfg, "one").unwrap();
-        let mux = TestMux::recording(Some("two"));
+        let mux = running(&env.cfg, Some("two"));
         let mut app = app(&env.cfg, mux.clone());
 
         app.teardown_worker(ctx, Teardown::Archive);
         app.drain_idle();
 
-        assert_eq!(mux.calls(), [("kill".to_string(), "one".to_string())]);
+        assert_eq!(mux.calls(), [Call::Kill("one".to_string())]);
         assert!(contexts::find_context(&env.cfg, "one").is_err());
     }
 
@@ -3117,7 +3055,7 @@ mod tests {
             create(&env, "origin", name);
         }
 
-        let app = app(&env.cfg, TestMux::recording(Some("one")));
+        let app = app(&env.cfg, running(&env.cfg, Some("one")));
 
         assert_eq!(
             app.contexts.rows[0].key, "one",
@@ -3135,7 +3073,7 @@ mod tests {
         for name in ["one", "two"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         let two = contexts::find_context(&env.cfg, "two").unwrap();
 
         app.mux.open(&two, None).unwrap();
@@ -3157,7 +3095,7 @@ mod tests {
         create(&env, "origin", "fresh");
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
 
-        let app = app(&env.cfg, TestMux::stub());
+        let app = app(&env.cfg, FakeMux::default());
 
         let dim: Vec<_> = app
             .contexts
@@ -3175,7 +3113,7 @@ mod tests {
             create(&env, "origin", name);
         }
 
-        let app = app(&env.cfg, TestMux::stub());
+        let app = app(&env.cfg, FakeMux::default());
 
         assert_eq!(app.contexts.cursor, 0);
     }
@@ -3183,7 +3121,7 @@ mod tests {
     #[test]
     fn new_prompt_prefills_a_generated_name() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         let name = match &app.modal {
@@ -3204,7 +3142,7 @@ mod tests {
     fn overwrite_prompt_names_an_archived_context_as_such() {
         let (env, _origin) = registered();
         contexts::archive_context(&create(&env, "origin", "pad")).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         for ch in "pad".chars() {
@@ -3224,7 +3162,7 @@ mod tests {
     #[test]
     fn new_without_registered_repos_makes_a_context_holding_none() {
         let env = test_env();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('n'));
         let name = match &app.modal {
@@ -3253,7 +3191,7 @@ mod tests {
     fn new_ticks_every_default_repo() {
         let env = two_registered();
         repos::set_default_repos(&env.cfg, &["origin".to_string(), "tool".to_string()]).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('n'));
 
@@ -3268,7 +3206,7 @@ mod tests {
     #[test]
     fn star_makes_several_repos_defaults() {
         let env = two_registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.panel = Panel::Repos;
 
         app.keys(&[KeyCode::Char('*'), KeyCode::Char('j'), KeyCode::Char('*')]);
@@ -3279,7 +3217,7 @@ mod tests {
     #[test]
     fn ticked_repos_go_into_one_new_context() {
         let env = two_registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.panel = Panel::Repos;
 
         app.keys(&[
@@ -3306,7 +3244,7 @@ mod tests {
     #[test]
     fn accepting_with_nothing_ticked_makes_a_context_holding_no_repo() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
 
@@ -3319,7 +3257,7 @@ mod tests {
     #[test]
     fn escape_leaves_the_checklist_without_creating() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Esc]);
 
@@ -3421,7 +3359,7 @@ mod tests {
     #[test]
     fn typing_replaces_the_prefilled_name() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         app.key(KeyCode::Char('x'));
@@ -3451,7 +3389,7 @@ mod tests {
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "one");
         repos::set_default_repos(&env.cfg, &["other".to_string()]).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('n'));
         assert_eq!(ticked(&app), ["other"]);
@@ -3465,7 +3403,7 @@ mod tests {
     fn new_without_default_repos_ticks_nothing() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('n'));
 
@@ -3475,7 +3413,7 @@ mod tests {
     #[test]
     fn enter_on_the_repos_panel_creates_nothing() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.panel = Panel::Repos;
 
         app.key(KeyCode::Enter);
@@ -3490,7 +3428,7 @@ mod tests {
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         repos::set_default_repos(&env.cfg, &["origin".to_string()]).unwrap();
 
-        let app = app(&env.cfg, TestMux::stub());
+        let app = app(&env.cfg, FakeMux::default());
 
         assert_eq!(
             app.repos.selected_key(),
@@ -3510,7 +3448,7 @@ mod tests {
         let _fresh = create(&env, "zzz", "fresh");
         contexts::backdate_touch(&old, Duration::from_secs(3_600));
 
-        let app = app(&env.cfg, TestMux::stub());
+        let app = app(&env.cfg, FakeMux::default());
 
         let rows: Vec<&str> = app.repos.rows.iter().map(|row| row.key.as_str()).collect();
         assert_eq!(rows, ["zzz", "aaa", "idle", "origin"]);
@@ -3527,7 +3465,7 @@ mod tests {
         contexts::backdate_touch(&live, Duration::from_secs(3_600));
         contexts::archive_context(&create(&env, "zzz", "gone")).unwrap();
 
-        let app = app(&env.cfg, TestMux::stub());
+        let app = app(&env.cfg, FakeMux::default());
 
         let rows: Vec<&str> = app.repos.rows.iter().map(|row| row.key.as_str()).collect();
         assert_eq!(rows, ["zzz", "aaa", "origin"]);
@@ -3536,7 +3474,7 @@ mod tests {
     #[test]
     fn star_toggles_the_default_repo() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Repos;
         app.key(KeyCode::Char('*'));
@@ -3553,7 +3491,7 @@ mod tests {
         contexts::create(&env.cfg, &[], "pad", &contexts::Refreshes::new()).unwrap();
         let log = env.root().join("gh-args");
         let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         // The context without repos is the most recent, then the orphaned
         // checkout.
@@ -3575,7 +3513,7 @@ mod tests {
         let ctx = create(&env, "origin", "one");
         let log = env.root().join("gh-args");
         let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('o'));
         app.drain_idle();
@@ -3603,7 +3541,7 @@ mod tests {
     fn a_context_shows_a_row_per_checkout_under_one_name() {
         let (env, _origin) = registered();
         two_repo_context(&env, "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
 
         let keys: Vec<&str> = app.contexts.rows.iter().map(|r| r.key.as_str()).collect();
@@ -3647,7 +3585,7 @@ mod tests {
         let tool = env.make_origin("tool", false);
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('a'));
         match &app.modal {
@@ -3670,7 +3608,7 @@ mod tests {
     fn a_on_a_context_holding_every_repo_says_so() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('a'));
 
@@ -3682,7 +3620,7 @@ mod tests {
         let (env, _origin) = registered();
         create(&env, "origin", "solo");
         let ctx = two_repo_context(&env, "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         // one (two rows) was touched last, so it lists first.
         assert_eq!(app.selected_context(), Some(ctx));
 
@@ -3700,7 +3638,7 @@ mod tests {
     fn every_row_of_the_cursor_s_context_is_highlighted() {
         let (env, _origin) = registered();
         two_repo_context(&env, "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
 
         assert!(app.contexts.in_cursor_group(0) && app.contexts.in_cursor_group(1));
@@ -3718,7 +3656,7 @@ mod tests {
         two_repo_context(&env, "one");
         let log = env.root().join("gh-cwd");
         let _gh = env.fake_cli("gh", &format!("pwd >> {}", log.display()));
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('o'));
         app.drain_idle();
@@ -3742,7 +3680,7 @@ mod tests {
             builtin: Some("agent".to_string()),
             interval: None,
         }];
-        let mut app = app(&cfg, TestMux::stub());
+        let mut app = app(&cfg, FakeMux::default());
         app.drain_idle();
 
         for row in &app.contexts.rows {
@@ -3767,7 +3705,7 @@ mod tests {
         );
         let log = env.root().join("glab-args");
         let _glab = env.fake_cli("glab", &format!("echo \"$@\" > {}", log.display()));
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('o'));
         app.drain_idle();
@@ -3782,7 +3720,7 @@ mod tests {
     fn archive_key_archives_without_a_prompt() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('d'));
         app.drain_idle();
@@ -3795,7 +3733,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         contexts::archive_context(&ctx).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         let text = render(&mut app);
 
@@ -3808,7 +3746,7 @@ mod tests {
         let (env, _origin) = registered();
         let archived = create(&env, "origin", "one");
         contexts::archive_context(&archived).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         let stamp = contexts::archived_at(&archived).unwrap();
         let cell = &mut app.archived.rows[0].cells[2];
         assert_eq!(*cell, CellValue::since(stamp));
@@ -3824,7 +3762,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         contexts::archive_context(&ctx).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Archived;
         app.key(KeyCode::Char('d'));
@@ -3839,7 +3777,7 @@ mod tests {
     fn shift_delete_key_on_contexts_asks_for_confirmation() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('D'));
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
@@ -3853,7 +3791,7 @@ mod tests {
     fn confirming_delete_removes_the_checkout() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('D'));
         app.key(KeyCode::Enter);
@@ -3877,7 +3815,7 @@ mod tests {
     fn opening_the_name_prompt_refreshes_the_mirror() {
         let (env, origin) = registered();
         commit_file(&origin, "new.txt", "x\n");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Char(' '), KeyCode::Enter]);
         app.drain_idle();
@@ -3897,7 +3835,7 @@ mod tests {
     #[test]
     fn a_pending_refresh_is_reused_by_the_next_prompt() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
         let pending = repos::Refresh::default();
         app.prefetch.insert("origin".to_string(), pending.clone());
@@ -3914,7 +3852,7 @@ mod tests {
     #[test]
     fn a_failed_refresh_fails_the_create() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         let refresh = repos::Refresh::default();
         app.prefetch.insert("origin".to_string(), refresh.clone());
 
@@ -3937,7 +3875,7 @@ mod tests {
         let ctx = create(&env, "origin", "one");
         let marker = ctx.path.join("marker");
         std::fs::write(&marker, "").unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         submit_new_name(&mut app, "one");
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
@@ -3953,7 +3891,7 @@ mod tests {
         let ctx = create(&env, "origin", "one");
         let marker = ctx.path.join("marker");
         std::fs::write(&marker, "").unwrap();
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         submit_new_name(&mut app, "one");
@@ -3962,21 +3900,15 @@ mod tests {
 
         assert!(!marker.exists(), "the old checkout must be deleted");
         assert!(contexts::find_context(&env.cfg, "one").is_ok());
-        assert!(
-            mux.calls()
-                .contains(&("kill".to_string(), "one".to_string()))
-        );
-        assert!(
-            mux.calls()
-                .contains(&("open".to_string(), "one".to_string()))
-        );
+        assert!(mux.calls().contains(&Call::Kill("one".to_string())));
+        assert!(mux.calls().contains(&Call::Open("one".to_string())));
     }
 
     #[test]
     fn space_on_an_archived_context_unarchives_and_opens_it() {
         let (env, _origin) = registered();
         contexts::archive_context(&create(&env, "origin", "one")).unwrap();
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         app.panel = Panel::Archived;
@@ -3984,7 +3916,7 @@ mod tests {
         app.drain_idle();
 
         assert!(contexts::find_context(&env.cfg, "one").is_ok());
-        assert_eq!(mux.calls(), [("open".to_string(), "one".to_string())]);
+        assert_eq!(mux.calls(), [Call::Open("one".to_string())]);
     }
 
     #[test]
@@ -3992,7 +3924,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         contexts::archive_context(&ctx).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         submit_new_name(&mut app, "one");
         app.key(KeyCode::Enter);
@@ -4010,7 +3942,7 @@ mod tests {
         let fresh = create(&env, "origin", "fresh");
         contexts::archive_context(&fresh).unwrap();
         contexts::backdate_archived(&old, Duration::from_secs(31 * 86_400));
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Archived;
         app.key(KeyCode::Char('p'));
@@ -4035,7 +3967,7 @@ mod tests {
         create(&env, "origin", "fresh");
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
         contexts::backdate_touch(&current, Duration::from_secs(2 * 86_400));
-        let mux = TestMux::recording(Some("current"));
+        let mux = running(&env.cfg, Some("current"));
         let mut app = app(&env.cfg, mux.clone());
 
         app.key(KeyCode::Char('p'));
@@ -4054,7 +3986,7 @@ mod tests {
             .collect();
         assert_eq!(live, ["fresh", "current"]);
         assert!(contexts::find_archived(&env.cfg, "stale").is_ok());
-        assert_eq!(mux.calls(), [("kill".to_string(), "stale".to_string())]);
+        assert_eq!(mux.calls(), [Call::Kill("stale".to_string())]);
     }
 
     /// Makes the context's state directory read-only until dropped, so
@@ -4084,7 +4016,7 @@ mod tests {
         contexts::backdate_touch(&clash, Duration::from_secs(2 * 86_400));
         // Archiving fails when the marker cannot be written.
         let _locked = lock_state(&clash);
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('p'));
         app.key(KeyCode::Enter);
@@ -4104,7 +4036,7 @@ mod tests {
     fn p_does_nothing_without_stale_contexts() {
         let (env, _origin) = registered();
         create(&env, "origin", "fresh");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('p'));
 
@@ -4115,7 +4047,7 @@ mod tests {
     fn p_does_nothing_when_no_archive_is_old_enough() {
         let (env, _origin) = registered();
         contexts::archive_context(&create(&env, "origin", "fresh")).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Archived;
         app.key(KeyCode::Char('p'));
@@ -4141,7 +4073,7 @@ mod tests {
     fn rename_prompt_prefills_the_current_name() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('r'));
 
@@ -4159,7 +4091,7 @@ mod tests {
     fn typing_in_the_rename_prompt_edits_the_old_name() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[
             KeyCode::Char('r'),
@@ -4176,7 +4108,7 @@ mod tests {
     fn renaming_keeps_the_directory_and_the_session() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         submit_rename(&mut app, "two");
@@ -4196,7 +4128,7 @@ mod tests {
         for name in ["one", "two"] {
             create(&env, "origin", name);
         }
-        let mux = TestMux::recording(Some("one"));
+        let mux = running(&env.cfg, Some("one"));
         let mut app = app(&env.cfg, mux.clone());
         app.key(KeyCode::Char('k'));
         assert_eq!(app.contexts.selected_key(), Some("one"));
@@ -4212,7 +4144,7 @@ mod tests {
     fn renaming_an_archived_context_keeps_it_archived() {
         let (env, _origin) = registered();
         contexts::archive_context(&create(&env, "origin", "one")).unwrap();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Archived;
         submit_rename(&mut app, "two");
@@ -4227,7 +4159,7 @@ mod tests {
     fn accepting_the_prefilled_name_renames_nothing() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('r'));
         app.key(KeyCode::Enter);
@@ -4245,7 +4177,7 @@ mod tests {
         for name in ["two", "one"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         assert_eq!(app.contexts.selected_key(), Some("one"));
 
         submit_rename(&mut app, "two");
@@ -4262,7 +4194,7 @@ mod tests {
     fn rename_key_is_inert_on_the_repos_panel() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Repos;
         app.key(KeyCode::Char('r'));
@@ -4280,7 +4212,7 @@ mod tests {
         let leftover = ctx.path.with_file_name("one.deleting");
         std::fs::rename(&ctx.path, &leftover).unwrap();
 
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
 
         assert!(!leftover.exists());
@@ -4290,7 +4222,7 @@ mod tests {
     fn add_repo_key_is_local_to_the_repos_panel() {
         // `a` opens the add-repo prompt only while the repos panel is focused.
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('a'));
         assert!(app.modal.is_none(), "a must be inert off the repos panel");
@@ -4312,7 +4244,7 @@ mod tests {
     #[test]
     fn add_repo_prompts_for_a_name_prefilled_from_the_url() {
         let (env, origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.panel = Panel::Repos;
         app.key(KeyCode::Char('a'));
 
@@ -4350,7 +4282,7 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         let _git = env.https_git(&origin);
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         submit_add_repo(&mut app, "https://git@example.com/proj");
         assert!(app.drain_until(|app| prompt_title(app).is_some()));
@@ -4370,7 +4302,7 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         let _git = env.https_git(&origin);
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         submit_add_repo(&mut app, "https://example.com/proj");
         app.drain_idle();
@@ -4385,7 +4317,7 @@ mod tests {
     #[test]
     fn the_password_prompt_masks_its_input() {
         let env = test_env();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.password_prompt(
             "https://git@example.com/proj".to_string(),
             "proj".to_string(),
@@ -4405,7 +4337,7 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         let _git = env.https_git(&origin);
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         submit_add_repo(&mut app, "https://git:s3cret@example.com/proj");
         app.drain_idle();
@@ -4421,7 +4353,7 @@ mod tests {
             create(&env, "origin", name);
         }
         let ctx = contexts::find_context(&env.cfg, "one").unwrap();
-        let mux = TestMux::recording(Some("one"));
+        let mux = running(&env.cfg, Some("one"));
         let mut app = app(&env.cfg, mux.clone());
 
         app.teardown_worker(ctx, Teardown::Archive);
@@ -4429,10 +4361,7 @@ mod tests {
 
         assert_eq!(
             mux.calls(),
-            [
-                ("open".to_string(), "two".to_string()),
-                ("kill".to_string(), "one".to_string()),
-            ]
+            [Call::Open("two".to_string()), Call::Kill("one".to_string()),]
         );
         assert!(contexts::find_archived(&env.cfg, "one").is_ok());
     }
@@ -4442,7 +4371,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         let _locked = lock_state(&ctx);
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         app.teardown_worker(ctx.clone(), Teardown::Archive);
@@ -4460,7 +4389,7 @@ mod tests {
             create(&env, "origin", name);
         }
         let ctx = contexts::find_context(&env.cfg, "one").unwrap();
-        let mut app = app(&env.cfg, TestMux::recording(Some("one")));
+        let mut app = app(&env.cfg, running(&env.cfg, Some("one")));
 
         app.start_busy(Panel::Contexts);
         app.teardown_worker(ctx, Teardown::Archive);
@@ -4479,7 +4408,7 @@ mod tests {
         for name in ["alpha", "beta", "beth"] {
             create(&env, "origin", name);
         }
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b'), KeyCode::Char('t')]);
@@ -4490,7 +4419,7 @@ mod tests {
 
         app.keys(&[KeyCode::Char('j'), KeyCode::Enter]);
         let second = app.contexts.selected_key().unwrap().to_string();
-        assert!(mux.calls().contains(&("open".to_string(), second)));
+        assert!(mux.calls().contains(&Call::Open(second)));
 
         app.key(KeyCode::Esc);
         assert_eq!(app.contexts.row_count(), 3);
@@ -4503,7 +4432,7 @@ mod tests {
         for name in ["alpha", "beta"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('a'), KeyCode::Enter]);
         assert_eq!(app.contexts.row_count(), 2);
@@ -4518,7 +4447,7 @@ mod tests {
         for name in ["alpha", "beta"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b'), KeyCode::Enter]);
         app.key(KeyCode::Char('2'));
@@ -4533,7 +4462,7 @@ mod tests {
         for name in ["alpha", "beta"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b')]);
         assert_eq!(app.contexts.row_count(), 1);
@@ -4546,7 +4475,7 @@ mod tests {
     fn enter_with_no_matches_keeps_filtering() {
         let (env, _origin) = registered();
         create(&env, "origin", "alpha");
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('z')]);
@@ -4565,7 +4494,7 @@ mod tests {
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "alpha");
         create(&env, "other", "beta");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[
             KeyCode::Char('/'),
@@ -4584,7 +4513,7 @@ mod tests {
         let other = env.make_origin("other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         create(&env, "origin", "alpha");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Repos;
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('x')]);
@@ -4603,7 +4532,7 @@ mod tests {
     fn enter_on_an_empty_filter_dismisses_it() {
         let (env, _origin) = registered();
         create(&env, "origin", "alpha");
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Enter]);
@@ -4617,7 +4546,7 @@ mod tests {
         for name in ["alpha", "beta", "beth"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b'), KeyCode::Enter]);
         app.key(KeyCode::Char('j'));
@@ -4637,7 +4566,7 @@ mod tests {
         for name in ["alpha", "beta"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b')]);
         for key in ["alpha", "beta"] {
@@ -4662,7 +4591,7 @@ mod tests {
         for name in ["alpha", "beta"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         render(&mut app);
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b')]);
@@ -4687,7 +4616,7 @@ mod tests {
         for name in ["alpha", "beta", "beth"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         render(&mut app);
         let click = |area: Rect, row: u16| {
             Event::Mouse(MouseEvent {
@@ -4721,7 +4650,7 @@ mod tests {
         for name in ["one", "two"] {
             contexts::create_context(&cfg, "origin", name, None).unwrap();
         }
-        let mut app = app(&cfg, TestMux::stub());
+        let mut app = app(&cfg, FakeMux::default());
 
         // The fetch is in flight; input must land immediately regardless.
         let start = Instant::now();
@@ -4743,7 +4672,7 @@ mod tests {
         for name in ["match-one", "match-two", "other"] {
             create(&env, "origin", name);
         }
-        let mux = TestMux::recording(None);
+        let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
         app.key(KeyCode::Down);
         assert_eq!(
@@ -4760,13 +4689,13 @@ mod tests {
         );
         let top = app.contexts.selected_key().unwrap().to_string();
         app.keys(&[KeyCode::Enter, KeyCode::Enter]);
-        assert!(mux.calls().contains(&("open".to_string(), top)));
+        assert!(mux.calls().contains(&Call::Open(top)));
     }
 
     #[test]
     fn alerts_wait_for_an_open_prompt() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         assert!(matches!(app.modal, Some(Modal::Prompt { .. })));
 
@@ -4790,7 +4719,7 @@ mod tests {
     #[test]
     fn backspace_clears_the_prefilled_name_whole() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         app.key(KeyCode::Backspace);
@@ -4810,7 +4739,7 @@ mod tests {
     #[test]
     fn control_chords_do_not_wipe_the_prefilled_name() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         let before = match &app.modal {
@@ -4834,7 +4763,7 @@ mod tests {
         create(&env, "origin", "one");
 
         // Without status columns nothing polls in the background.
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
         app.poll_at = vec![Instant::now() - Duration::from_secs(60)];
         app.handle(Event::Tick);
@@ -4842,7 +4771,7 @@ mod tests {
 
         // With one, the elapsed deadline refreshes its column.
         let cfg = slow_status_cfg(&env);
-        let mut app = crate::tui::CtxTui::new(cfg, TestMux::stub(), false);
+        let mut app = crate::tui::CtxTui::new(cfg, Arc::new(FakeMux::default()), false);
         app.mount();
         app.drain_idle();
         app.poll_at = vec![Instant::now() - Duration::from_secs(60); 2];
@@ -4855,7 +4784,7 @@ mod tests {
     fn q_and_shift_r_stay_live_under_popups() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('?'));
         app.key(KeyCode::Char('R'));
@@ -4874,7 +4803,7 @@ mod tests {
         for name in ["one", "two", "three"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         app.contexts.page = 2;
 
         app.key(KeyCode::PageDown);
@@ -4895,7 +4824,7 @@ mod tests {
         for name in ["one", "two"] {
             create(&env, "origin", name);
         }
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
         render(&mut app); // record the panel areas for hit-testing
 
         let area = app.areas[&Panel::Contexts];
@@ -4931,7 +4860,7 @@ mod tests {
     fn footer_and_titles_render() {
         let (env, _origin) = registered();
         create(&env, "origin", "one");
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         let text = render(&mut app);
 
@@ -4948,7 +4877,7 @@ mod tests {
     #[test]
     fn a_known_newer_release_marks_the_version_line() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.handle(Event::Update("9.9.9".to_string()));
         let text = render(&mut app);
@@ -4963,7 +4892,7 @@ mod tests {
     #[test]
     fn help_screen_lists_the_panel_bindings() {
         let (env, _origin) = registered();
-        let mut app = app(&env.cfg, TestMux::stub());
+        let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('?'));
         let text = render(&mut app);
