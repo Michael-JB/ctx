@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::builtins::Place;
 use crate::checkout;
@@ -278,6 +279,44 @@ impl<'a> Lifecycle<'a> {
         deleted?;
         killed?;
         Ok(())
+    }
+
+    /// Take every archived context out of the listings, see `begin_delete`.
+    pub fn begin_empty_archive(&self) -> Result<Vec<Deletion>> {
+        self.begin_delete_all(&contexts::list_archived(self.cfg))
+    }
+
+    /// Take the archived contexts that are old enough to prune as of `now`
+    /// out of the listings, see `begin_delete`.
+    pub fn begin_prune(&self, now: SystemTime) -> Result<Vec<Deletion>> {
+        self.begin_delete_all(&contexts::prunable(self.cfg, now))
+    }
+
+    /// Delete every archived context; how many went.
+    pub fn empty_archive(&self) -> Result<usize> {
+        self.finish_delete_all(self.begin_empty_archive()?)
+    }
+
+    /// Delete the archived contexts that are old enough to prune as of
+    /// `now`; how many went.
+    pub fn prune_archive(&self, now: SystemTime) -> Result<usize> {
+        self.finish_delete_all(self.begin_prune(now)?)
+    }
+
+    fn begin_delete_all(&self, ctxs: &[Context]) -> Result<Vec<Deletion>> {
+        ctxs.iter().map(|ctx| self.begin_delete(ctx)).collect()
+    }
+
+    fn finish_delete_all(&self, deletions: Vec<Deletion>) -> Result<usize> {
+        let count = deletions.len();
+        // Listings show none of them any more, so finish them all even if
+        // one fails.
+        let mut failed = Ok(());
+        for deletion in deletions {
+            let done = self.finish_delete(deletion, || {});
+            failed = failed.and(done);
+        }
+        failed.map(|()| count)
     }
 
     /// Move the client to the most recent other context that has a session.
@@ -1162,4 +1201,79 @@ mod tests {
         assert_eq!(kills_at_report, Some(0));
         assert_eq!(mux.killed(), ["one"]);
     }
+
+    #[test]
+    fn empty_archive_deletes_all_archived_contexts() {
+        let (env, _origin) = registered();
+        archive_context(&create(&env, "origin", "one")).unwrap();
+        archive_context(&create(&env, "origin", "two")).unwrap();
+        let kept = create(&env, "origin", "live");
+
+        let mux = FakeMux::default();
+        Lifecycle::new(&env.cfg, &mux).empty_archive().unwrap();
+
+        assert_eq!(list_archived(&env.cfg), vec![]);
+        assert_eq!(list_contexts(&env.cfg), vec![kept]);
+    }
+
+    #[test]
+    fn prune_deletes_only_archives_past_the_cutoff() {
+        let (mut env, _origin) = registered();
+        env.cfg.prune_after_days = 30;
+        let day = std::time::Duration::from_secs(24 * 60 * 60);
+        let old = create(&env, "origin", "old");
+        archive_context(&old).unwrap();
+        let fresh = create(&env, "origin", "fresh");
+        archive_context(&fresh).unwrap();
+        let live = create(&env, "origin", "live");
+        backdate_archived(&old, 31 * day);
+        backdate_archived(&fresh, 29 * day);
+        let now = SystemTime::now();
+
+        assert_eq!(prunable(&env.cfg, now), vec![old.clone()]);
+        let mux = FakeMux::default();
+        assert_eq!(
+            Lifecycle::new(&env.cfg, &mux).prune_archive(now).unwrap(),
+            1
+        );
+
+        assert_eq!(list_archived(&env.cfg), vec![fresh]);
+        assert_eq!(list_contexts(&env.cfg), vec![live]);
+        assert!(!old.path.exists());
+    }
+
+    #[test]
+    fn emptying_the_archive_ends_a_session_an_archived_context_still_has() {
+        let (env, _origin) = registered();
+        archive_context(&create(&env, "origin", "feat")).unwrap();
+        let mux = FakeMux::default();
+        mux.state().running.push("feat".to_string());
+
+        Lifecycle::new(&env.cfg, &mux).empty_archive().unwrap();
+
+        assert_eq!(mux.killed(), ["feat"]);
+    }
+
+    #[test]
+    fn emptying_the_archive_deletes_the_rest_when_ending_a_session_fails() {
+        let (env, _origin) = registered();
+        let contexts = [create(&env, "origin", "one"), create(&env, "origin", "two")];
+        for ctx in &contexts {
+            archive_context(ctx).unwrap();
+        }
+        let mux = FakeMux::default();
+        mux.state().running.push("one".to_string());
+        mux.state().running.push("two".to_string());
+        mux.state().kill_fails = true;
+
+        let emptied = Lifecycle::new(&env.cfg, &mux).empty_archive();
+
+        assert!(emptied.is_err());
+        let left: Vec<_> = std::fs::read_dir(&env.cfg.contexts_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
 }

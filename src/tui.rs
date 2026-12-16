@@ -10,7 +10,6 @@ mod render;
 mod table;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
@@ -243,11 +242,16 @@ fn spawn_worker<F: FnOnce() + Send + 'static>(f: F) {
     std::thread::spawn(carry_env(f));
 }
 
-/// Report a removal done as soon as the directories are renamed away, then
-/// delete them without holding the busy state. An early quit leaves the
-/// rest to the startup sweep.
-fn report_staged(tx: &Sender<Event>, staged: CtxResult<Vec<PathBuf>>) {
-    let alert = staged.as_ref().err().map(|err| err.to_string());
+/// Report deletions done as soon as the contexts are out of the listings,
+/// then finish them without holding the busy state. An early quit leaves
+/// the rest to the startup sweep.
+fn report_begun(
+    tx: &Sender<Event>,
+    cfg: &Config,
+    mux: &Arc<dyn Multiplexer>,
+    begun: CtxResult<Vec<lifecycle::Deletion>>,
+) {
+    let alert = begun.as_ref().err().map(|err| err.to_string());
     let _ = tx.send(Event::Worker(WorkerDone {
         reload: true,
         finish_busy: true,
@@ -255,9 +259,10 @@ fn report_staged(tx: &Sender<Event>, staged: CtxResult<Vec<PathBuf>>) {
         finished: true,
         ..WorkerDone::default()
     }));
-    for doomed in staged.unwrap_or_default() {
+    for deletion in begun.unwrap_or_default() {
+        let (cfg, mux) = (cfg.clone(), mux.clone());
         spawn_worker(move || {
-            let _ = contexts::finish_removal(&doomed);
+            let _ = Lifecycle::new(&cfg, mux.as_ref()).finish_delete(deletion, || {});
         });
     }
 }
@@ -1545,17 +1550,23 @@ impl CtxTui {
             ConfirmKind::EmptyArchive => {
                 self.start_busy(Panel::Archived);
                 let cfg = self.cfg.clone();
+                let mux = self.mux.clone();
                 let tx = self.tx.clone();
                 self.workers += 1;
-                spawn_worker(move || report_staged(&tx, contexts::stage_empty_archive(&cfg)));
+                spawn_worker(move || {
+                    let begun = Lifecycle::new(&cfg, mux.as_ref()).begin_empty_archive();
+                    report_begun(&tx, &cfg, &mux, begun);
+                });
             }
             ConfirmKind::Prune => {
                 self.start_busy(Panel::Archived);
                 let cfg = self.cfg.clone();
+                let mux = self.mux.clone();
                 let tx = self.tx.clone();
                 self.workers += 1;
                 spawn_worker(move || {
-                    report_staged(&tx, contexts::stage_prune(&cfg, SystemTime::now()))
+                    let begun = Lifecycle::new(&cfg, mux.as_ref()).begin_prune(SystemTime::now());
+                    report_begun(&tx, &cfg, &mux, begun);
                 });
             }
             ConfirmKind::ArchiveStale(stale) => {
@@ -1577,12 +1588,12 @@ impl CtxTui {
                                 .map(|err| format!("{}: {err}", ctx.name))
                         })
                         .collect();
-                    let staged = if failures.is_empty() {
+                    let begun = if failures.is_empty() {
                         Ok(Vec::new())
                     } else {
                         Err(CtxError::Msg(failures.join("\n")))
                     };
-                    report_staged(&tx, staged);
+                    report_begun(&tx, &cfg, &mux, begun);
                 });
             }
         }
@@ -1896,6 +1907,8 @@ mod tests {
 
     use super::checklist::ChecklistLine;
     use super::render::*;
+    use std::path::PathBuf;
+
     use super::*;
     use crate::config::StatusColumn;
     use crate::config::fixtures::{TestEnv, test_env};

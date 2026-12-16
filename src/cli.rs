@@ -396,8 +396,7 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
             writeln!(io.err, "error: --empty takes no context names")?;
             return Ok(2);
         }
-        let count = contexts::list_archived(&deps.cfg).len();
-        contexts::empty_archive(&deps.cfg)?;
+        let count = deps.lifecycle().empty_archive()?;
         writeln!(io.out, "emptied archive ({count} context(s))")?;
         return Ok(0);
     }
@@ -424,7 +423,9 @@ fn archive_one(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
 }
 
 fn cmd_prune(deps: &Deps, io: &mut Io) -> Result<()> {
-    let count = contexts::prune_archive(&deps.cfg, std::time::SystemTime::now())?;
+    let count = deps
+        .lifecycle()
+        .prune_archive(std::time::SystemTime::now())?;
     writeln!(io.out, "pruned {count} archived context(s)")?;
     Ok(())
 }
