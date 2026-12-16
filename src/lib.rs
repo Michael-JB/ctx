@@ -16,7 +16,6 @@ pub mod multiplexers;
 pub mod picker;
 pub mod proc;
 pub mod repos;
-pub mod shellrun;
 pub mod status;
 pub mod tui;
 pub mod update;

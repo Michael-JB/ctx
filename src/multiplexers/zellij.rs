@@ -3,10 +3,10 @@ use std::process::Stdio;
 
 use sha2::{Digest, Sha256};
 
+use super::shellrun::via_shell;
 use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
 use crate::multiplexer::{Panes, SplitDirection};
 use crate::proc::{env_truthy, env_var, new_command};
-use crate::shellrun::via_shell;
 
 // macOS caps sockaddr_un paths at 104 bytes including the terminator, and
 // zellij offers no working way to relocate its socket dir, so session names
