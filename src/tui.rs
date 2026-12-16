@@ -22,12 +22,12 @@ use tui_input::Input;
 use tui_input::backend::crossterm::EventHandler;
 
 use crate::config::Config;
-use crate::contexts::{self, Context};
+use crate::contexts::{self, Checkout, Context};
 use crate::dates;
 use crate::errors::{CtxError, Result as CtxResult};
 use crate::git::{git_quiet, new_command};
 use crate::multiplexer::Multiplexer;
-use crate::{forge, repos, status};
+use crate::{checkout, forge, repos, status};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -467,8 +467,13 @@ impl CtxTui {
             let name_style = (current.is_some() && index == 0).then_some("bold bright_green");
             let mut cells = vec![
                 CellValue::styled(&ctx.name, name_style),
-                CellValue::plain(ctx.repo.as_deref().unwrap_or_default()),
-                CellValue::plain(contexts::current_branch(ctx)),
+                CellValue::plain(ctx.repos()),
+                CellValue::plain(
+                    ctx.checkouts
+                        .first()
+                        .map(|checkout| checkout::current_branch(&checkout.path))
+                        .unwrap_or_default(),
+                ),
             ];
             cells.extend(std::iter::repeat_with(CellValue::default).take(blanks));
             let attached = current.is_some() && index == 0;
@@ -485,8 +490,11 @@ impl CtxTui {
         // Repos by their most recently touched context, archived ones too.
         let mut latest: HashMap<&str, SystemTime> = HashMap::new();
         for ctx in ctxs.iter().chain(&archived) {
-            if let (Some(repo), Some(at)) = (ctx.repo.as_deref(), contexts::last_touched(ctx)) {
-                let entry = latest.entry(repo).or_insert(at);
+            let Some(at) = contexts::last_touched(ctx) else {
+                continue;
+            };
+            for checkout in &ctx.checkouts {
+                let entry = latest.entry(checkout.repo.as_str()).or_insert(at);
                 *entry = (*entry).max(at);
             }
         }
@@ -519,7 +527,7 @@ impl CtxTui {
                 &ctx.name,
                 vec![
                     CellValue::plain(&ctx.name),
-                    CellValue::plain(ctx.repo.as_deref().unwrap_or_default()),
+                    CellValue::plain(ctx.repos()),
                     // Blank for archives predating the stamp.
                     contexts::archived_at(&ctx)
                         .map(CellValue::since)
@@ -1103,8 +1111,8 @@ impl CtxTui {
             Panel::Contexts => self.selected_context(),
             _ => self.selected_archived(),
         };
-        if let Some(repo) = hovered.and_then(|ctx| ctx.repo) {
-            return Some(repo);
+        if let Some(checkout) = hovered.and_then(|ctx| ctx.checkouts.into_iter().next()) {
+            return Some(checkout.repo);
         }
         self.repos.selected_key().map(str::to_string)
     }
@@ -1280,8 +1288,12 @@ impl CtxTui {
         let archived = contexts::is_archived(&self.cfg, &existing);
         self.modal = Some(Modal::Confirm {
             message: format!(
-                "'{name}' is already used by {}. Overwrite it?",
-                existing.name_holder(archived)
+                "'{name}' is already used{}. Overwrite it?",
+                if archived {
+                    " by an archived context"
+                } else {
+                    ""
+                }
             ),
             confirm_label: "Overwrite",
             selected: 0,
@@ -1543,22 +1555,24 @@ impl CtxTui {
 
     fn confirm_delete(&mut self, ctx: Context, live: bool) {
         let mut problems = Vec::new();
-        if contexts::is_dirty(&ctx).unwrap_or(false) {
-            problems.push("uncommitted changes");
-        }
-        if !contexts::unpushed_commits(&ctx)
-            .unwrap_or_default()
-            .is_empty()
-        {
-            problems.push("unpushed commits");
+        for checkout in &ctx.checkouts {
+            if checkout::is_dirty(&checkout.path).unwrap_or(false) {
+                problems.push(format!("uncommitted changes in {}", checkout.repo));
+            }
+            if !checkout::unpushed_commits(&checkout.path)
+                .unwrap_or_default()
+                .is_empty()
+            {
+                problems.push(format!("unpushed commits in {}", checkout.repo));
+            }
         }
         let (message, label) = if problems.is_empty() {
-            (format!("Permanently delete {}?", ctx.qualified()), "Delete")
+            (format!("Permanently delete {}?", ctx.name), "Delete")
         } else {
             (
                 format!(
                     "{} has {}. Permanently delete anyway?",
-                    ctx.qualified(),
+                    ctx.name,
                     problems.join(" and ")
                 ),
                 "Force delete",
@@ -1657,7 +1671,7 @@ impl CtxTui {
                         .filter_map(|ctx| {
                             teardown(&cfg, mux.as_ref(), ctx, Teardown::Archive)
                                 .err()
-                                .map(|err| format!("{}: {err}", ctx.qualified()))
+                                .map(|err| format!("{}: {err}", ctx.name))
                         })
                         .collect();
                     let staged = if failures.is_empty() {
@@ -1684,7 +1698,7 @@ impl CtxTui {
         // Editable, cursor at the end: renames are mostly a tweak of the
         // old name, so it must not vanish on the first keystroke.
         self.modal = Some(Modal::Prompt {
-            title: format!("Rename {}", ctx.qualified()),
+            title: format!("Rename {}", ctx.name),
             placeholder: "name",
             input: Input::new(ctx.name.clone()),
             replace_on_type: false,
@@ -1722,7 +1736,10 @@ impl CtxTui {
         let tx = self.tx.clone();
         self.workers += 1;
         spawn_worker(move || {
-            let alert = open_pr(&ctx).err();
+            let alert = match ctx.checkouts.first() {
+                Some(checkout) => open_pr(checkout).err(),
+                None => Some(format!("{} holds no repo", ctx.name)),
+            };
             let _ = tx.send(Event::Worker(WorkerDone {
                 alert,
                 finished: true,
@@ -2328,13 +2345,13 @@ fn switch_away(cfg: &Config, mux: &dyn Multiplexer, ctx: &Context) {
     }
 }
 
-fn open_pr(ctx: &Context) -> Result<(), String> {
-    let remote = git_quiet(&["remote", "get-url", "origin"], Some(&ctx.path))
+fn open_pr(checkout: &Checkout) -> Result<(), String> {
+    let remote = git_quiet(&["remote", "get-url", "origin"], Some(&checkout.path))
         .map_err(|err| err.to_string())?;
     let command = forge::pr_view_command(remote.trim());
     let result = new_command(&command[0])
         .args(&command[1..])
-        .current_dir(&ctx.path)
+        .current_dir(&checkout.path)
         .output()
         .map_err(|err| err.to_string())?;
     if !result.status.success() {
@@ -2350,9 +2367,12 @@ fn open_pr(ctx: &Context) -> Result<(), String> {
 }
 
 fn fetch_cell(cfg: &Config, ctx: &Context, index: usize) -> CellValue {
+    let checkout = ctx.checkouts.first();
     if index == 0 {
         // Colour a status cell if its value is a well-known status word.
-        let state = status::git_state(ctx);
+        let state = checkout
+            .map(|checkout| status::git_state(status::Target { ctx, checkout }))
+            .unwrap_or_default();
         let style = status::STATUS_STYLES
             .iter()
             .find(|(word, _)| *word == state)
@@ -2360,7 +2380,7 @@ fn fetch_cell(cfg: &Config, ctx: &Context, index: usize) -> CellValue {
         return CellValue::styled(state, style);
     }
     let column = &cfg.status[index - 1];
-    match status::column_status(ctx, column) {
+    match status::column_status(ctx, checkout, column) {
         Some(cell) if !cell.is_empty() => {
             let display = status::cell_icon(column, &cell, cfg.nerd_font);
             CellValue::styled(display, status::cell_style(&cell))
@@ -2919,10 +2939,9 @@ mod tests {
     }
 
     #[test]
-    fn overwrite_prompt_names_a_scratch_context_as_such() {
+    fn overwrite_prompt_names_an_archived_context_as_such() {
         let (env, _origin) = registered();
-        let scratch = contexts::context_path(&env.cfg, None, "pad");
-        std::fs::create_dir_all(scratch.join(".git")).unwrap();
+        contexts::archive_context(&env.cfg, &create(&env, "origin", "pad")).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.key(KeyCode::Char('n'));
@@ -2934,7 +2953,7 @@ mod tests {
         match &app.modal {
             Some(Modal::Confirm { message, .. }) => assert_eq!(
                 message,
-                "'pad' is already used by a scratch context. Overwrite it?"
+                "'pad' is already used by an archived context. Overwrite it?"
             ),
             _ => panic!("expected the overwrite confirm"),
         }
@@ -2957,7 +2976,7 @@ mod tests {
         app.drain_idle();
 
         let ctx = contexts::find_context(&env.cfg, &name).unwrap();
-        assert_eq!(ctx.repo, None);
+        assert!(ctx.checkouts.is_empty());
         assert_eq!(app.contexts.row_count(), 1);
     }
 
@@ -3064,13 +3083,14 @@ mod tests {
     fn o_without_an_origin_alerts_instead_of_asking_the_forge() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        crate::testutil::git(&["remote", "remove", "origin"], &ctx.path);
-        contexts::create_scratch(&env.cfg, "pad").unwrap();
+        crate::testutil::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
+        contexts::create(&env.cfg, None, "pad", None, None).unwrap();
         let log = env.root().join("gh-args");
         let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
         let mut app = app(&env.cfg, TestMux::stub());
 
-        // The scratch context is the most recent, then the orphaned checkout.
+        // The context without repos is the most recent, then the orphaned
+        // checkout.
         for _ in 0..2 {
             app.key(KeyCode::Char('o'));
             app.drain_idle();
@@ -3115,7 +3135,7 @@ mod tests {
                 "origin",
                 "git@gitlab.com:jane/tool.git",
             ],
-            &ctx.path,
+            &ctx.checkouts[0].path,
         );
         let log = env.root().join("glab-args");
         let _glab = env.fake_cli("glab", &format!("echo \"$@\" > {}", log.display()));
@@ -3414,7 +3434,7 @@ mod tests {
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
         contexts::backdate_touch(&clash, Duration::from_secs(2 * 86_400));
         // An archive already holding the name makes archiving fail.
-        std::fs::create_dir_all(contexts::archive_path(&env.cfg, Some("origin"), "clash")).unwrap();
+        std::fs::create_dir_all(contexts::archive_path(&env.cfg, "clash")).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.key(KeyCode::Char('p'));
@@ -3425,7 +3445,7 @@ mod tests {
         assert!(contexts::find_context(&env.cfg, "clash").is_ok());
         match &app.modal {
             Some(Modal::Alert { message }) => {
-                assert!(message.starts_with("origin/clash: "), "{message}");
+                assert!(message.starts_with("clash: "), "{message}");
             }
             _ => panic!("expected an alert"),
         }
@@ -3478,7 +3498,7 @@ mod tests {
 
         match &app.modal {
             Some(Modal::Prompt { title, input, .. }) => {
-                assert_eq!(title, "Rename origin/one");
+                assert_eq!(title, "Rename one");
                 assert_eq!(input.value(), "one");
                 assert_eq!(input.cursor(), 3, "the cursor must sit at the end");
             }
@@ -3515,7 +3535,7 @@ mod tests {
 
         assert!(!ctx.path.exists());
         let renamed = contexts::find_context(&env.cfg, "two").unwrap();
-        assert_eq!(contexts::current_branch(&renamed), "one");
+        assert_eq!(checkout::current_branch(&renamed.checkouts[0].path), "one");
         assert_eq!(mux.calls(), [("kill".to_string(), "one".to_string())]);
         assert_eq!(app.contexts.selected_key(), Some("two"));
         assert!(app.busy.is_empty());
@@ -3791,7 +3811,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         // An occupied archive path fails the move before anything happens.
-        std::fs::create_dir_all(env.cfg.archive_dir.join("origin").join("one")).unwrap();
+        std::fs::create_dir_all(env.cfg.archive_dir.join("one")).unwrap();
         let mux = TestMux::recording(None);
         let mut app = app(&env.cfg, mux.clone());
 

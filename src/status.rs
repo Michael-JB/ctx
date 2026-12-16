@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use crate::config::{Config, StatusColumn};
-use crate::contexts::{self, Context};
+use crate::contexts::{self, Checkout, Context};
 use crate::errors::{Result, msg};
 use crate::git::new_command;
 
@@ -31,22 +31,26 @@ const GITHUB_JQ: &str = ".data.repository.pullRequests.nodes[0]\
  (.commits.nodes[0].commit.statusCheckRollup.state // \"NONE\")]\
  | join(\" \") end";
 
+/// One checkout of a context. Checkout-scoped providers report on this.
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    pub ctx: &'a Context,
+    pub checkout: &'a Checkout,
+}
+
 /// First line of a command's output, run in the checkout; None if it yields nothing.
 ///
 /// Failures (non-zero exit, timeout, missing executable) also yield None: the
 /// contract is "produce a status or stay quiet", so a broken or inapplicable
 /// provider must not break listings.
-fn run(mut cmd: Command, ctx: &Context) -> Option<String> {
+fn run(mut cmd: Command, target: Target) -> Option<String> {
     use wait_timeout::ChildExt;
 
-    cmd.current_dir(&ctx.path)
-        .env("CTX_NAME", &ctx.name)
+    cmd.current_dir(&target.checkout.path)
+        .env("CTX_NAME", &target.ctx.name)
+        .env("CTX_REPO", &target.checkout.repo)
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    match &ctx.repo {
-        Some(repo) => cmd.env("CTX_REPO", repo),
-        None => cmd.env_remove("CTX_REPO"),
-    };
     let deadline = std::time::Instant::now() + TIMEOUT;
     let mut child = cmd.spawn().ok()?;
     // Drain stdout on a thread so a chatty provider can't fill the pipe and
@@ -78,27 +82,32 @@ fn run(mut cmd: Command, ctx: &Context) -> Option<String> {
     Some(first)
 }
 
-fn run_argv(argv: &[&str], ctx: &Context) -> Option<String> {
+fn run_argv(argv: &[&str], target: Target) -> Option<String> {
     let mut cmd = new_command(argv[0]);
     cmd.args(&argv[1..]);
-    run(cmd, ctx)
+    run(cmd, target)
 }
 
-fn run_shell(command: &str, ctx: &Context) -> Option<String> {
+fn run_shell(command: &str, target: Target) -> Option<String> {
     let mut cmd = new_command("sh");
     cmd.args(["-c", command]);
-    run(cmd, ctx)
+    run(cmd, target)
 }
 
 /// The `command` provider: a user-configured shell command.
-pub fn command_status(ctx: &Context, command: &str) -> Option<String> {
-    run_shell(command, ctx)
+pub fn command_status(target: Target, command: &str) -> Option<String> {
+    run_shell(command, target)
 }
 
-/// The `agent` built-in: the checkout's agent-status file.
+/// The path of the agent-status file of the context at `root`.
+pub fn agent_status_file(root: &std::path::Path) -> std::path::PathBuf {
+    contexts::meta_dir(root).join("agent-status")
+}
+
+/// The `agent` built-in: the context's agent-status file.
 ///
 /// Agent harness hooks write a word (working, monitoring, blocked, idle) to
-/// `.git/agent-status`, rewriting it only when the state changes, so the
+/// `.ctx/agent-status`, rewriting it only when the state changes, so the
 /// file's mtime is the state's start; active states show their age from it.
 /// In a stale context the file speaks for an agent that is gone (a hard
 /// kill skips the hooks) and reads as no status.
@@ -107,7 +116,7 @@ pub fn agent_status(ctx: &Context) -> Option<String> {
     if contexts::is_stale(ctx, now) {
         return None;
     }
-    let path = ctx.path.join(".git").join("agent-status");
+    let path = agent_status_file(&ctx.path);
     let mtime = std::fs::metadata(&path)
         .and_then(|meta| meta.modified())
         .ok()?;
@@ -156,9 +165,9 @@ pub fn github_repo(url: &str) -> Result<(String, String)> {
 /// A GraphQL query via gh for the checkout's branch, lowercased.
 ///
 /// No `gh`, a non-GitHub remote, or an empty jq result all read as no status.
-fn github_query(ctx: &Context, query: &str, jq: &str) -> Option<String> {
-    let origin = run_argv(&["git", "remote", "get-url", "origin"], ctx)?;
-    let branch = run_argv(&["git", "branch", "--show-current"], ctx)?;
+fn github_query(target: Target, query: &str, jq: &str) -> Option<String> {
+    let origin = run_argv(&["git", "remote", "get-url", "origin"], target)?;
+    let branch = run_argv(&["git", "branch", "--show-current"], target)?;
     let (owner, repo) = github_repo(&origin).ok()?;
     let state = run_argv(
         &[
@@ -176,7 +185,7 @@ fn github_query(ctx: &Context, query: &str, jq: &str) -> Option<String> {
             "--jq",
             jq,
         ],
-        ctx,
+        target,
     )?;
     if state.is_empty() {
         return None;
@@ -188,8 +197,8 @@ fn github_query(ctx: &Context, query: &str, jq: &str) -> Option<String> {
 ///
 /// Shows the most urgent fact about the PR: merged / closed / conflicts /
 /// failing / draft / pending / ready. No PR reads as no status.
-pub fn github_status(ctx: &Context) -> Option<String> {
-    let raw = github_query(ctx, GITHUB_QUERY, GITHUB_JQ)?;
+pub fn github_status(target: Target) -> Option<String> {
+    let raw = github_query(target, GITHUB_QUERY, GITHUB_JQ)?;
     github_state(&raw)
 }
 
@@ -312,14 +321,32 @@ pub fn refresh_interval(column: &StatusColumn) -> f64 {
     }
 }
 
-pub fn column_status(ctx: &Context, column: &StatusColumn) -> Option<String> {
+/// Whether a column has one value per context (true) or one value per
+/// checkout (false).
+pub fn context_scoped(column: &StatusColumn) -> bool {
+    column.builtin.as_deref() == Some("agent")
+}
+
+/// A column's value for a context and one of its checkouts. A
+/// checkout-scoped column has no value without a checkout.
+pub fn column_status(
+    ctx: &Context,
+    checkout: Option<&Checkout>,
+    column: &StatusColumn,
+) -> Option<String> {
+    if context_scoped(column) {
+        return agent_status(ctx);
+    }
+    let target = Target {
+        ctx,
+        checkout: checkout?,
+    };
     if let Some(command) = &column.command {
-        return command_status(ctx, command);
+        return command_status(target, command);
     }
     // parse_status guarantees command xor builtin.
     match column.builtin.as_deref().expect("column has a builtin") {
-        "agent" => agent_status(ctx),
-        "github" => github_status(ctx),
+        "github" => github_status(target),
         other => unreachable!("unknown status builtin '{other}' survived config parsing"),
     }
 }
@@ -333,11 +360,11 @@ fn carry_env<R, F: FnOnce() -> R + Send>(f: F) -> F {
 }
 
 /// Compact git state: `*` for uncommitted changes, `↑n` for unpushed commits.
-pub fn git_state(ctx: &Context) -> String {
+pub fn git_state(target: Target) -> String {
     // Both probes can idle up to the timeout; overlap them.
     let (dirty, unpushed) = std::thread::scope(|scope| {
         let dirty = scope.spawn(carry_env(|| {
-            run_argv(&["git", "status", "--porcelain"], ctx)
+            run_argv(&["git", "status", "--porcelain"], target)
         }));
         let unpushed = run_argv(
             &[
@@ -348,7 +375,7 @@ pub fn git_state(ctx: &Context) -> String {
                 "--not",
                 "--remotes",
             ],
-            ctx,
+            target,
         );
         (dirty.join().unwrap_or(None), unpushed)
     });
@@ -365,17 +392,20 @@ pub fn git_state(ctx: &Context) -> String {
     parts.join(" ")
 }
 
-/// The STATUS column's value plus one display cell per configured column.
-pub fn status_cells(cfg: &Config, ctx: &Context) -> Vec<String> {
+/// The STATUS column's value plus one display cell per configured column,
+/// for a context and one of its checkouts.
+pub fn status_cells(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>) -> Vec<String> {
     // Each provider can take up to the full timeout; running them together
     // keeps a listing's latency at the slowest provider, not the sum.
     let (state, cells) = std::thread::scope(|scope| {
         let columns: Vec<_> = cfg
             .status
             .iter()
-            .map(|column| scope.spawn(carry_env(move || column_status(ctx, column))))
+            .map(|column| scope.spawn(carry_env(move || column_status(ctx, checkout, column))))
             .collect();
-        let state = git_state(ctx);
+        let state = checkout
+            .map(|checkout| git_state(Target { ctx, checkout }))
+            .unwrap_or_default();
         let cells: Vec<Option<String>> = columns
             .into_iter()
             .map(|handle| handle.join().unwrap_or(None))
@@ -407,6 +437,14 @@ mod tests {
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         let ctx = crate::contexts::create_context(&env.cfg, "origin", "feat", None).unwrap();
         (env, ctx)
+    }
+
+    /// The context's only checkout, as a provider target.
+    fn target(ctx: &Context) -> Target<'_> {
+        Target {
+            ctx,
+            checkout: &ctx.checkouts[0],
+        }
     }
 
     fn column(
@@ -441,7 +479,11 @@ mod tests {
         let (_env, ctx) = context();
 
         for builtin in config::BUILTIN_STATUS {
-            column_status(&ctx, &column(builtin, None, Some(builtin), None));
+            column_status(
+                &ctx,
+                ctx.checkouts.first(),
+                &column(builtin, None, Some(builtin), None),
+            );
         }
     }
 
@@ -468,7 +510,7 @@ mod tests {
         let (env, ctx) = context();
         let _gh = env.fake_cli("gh", "echo 'OPEN false MERGEABLE FAILURE'");
 
-        assert_eq!(github_status(&ctx).as_deref(), Some("failing"));
+        assert_eq!(github_status(target(&ctx)).as_deref(), Some("failing"));
     }
 
     #[test]
@@ -476,7 +518,7 @@ mod tests {
         let (env, ctx) = context();
         let _gh = env.fake_cli("gh", "exit 0");
 
-        assert_eq!(github_status(&ctx), None);
+        assert_eq!(github_status(target(&ctx)), None);
     }
 
     #[test]
@@ -521,7 +563,7 @@ mod tests {
         let (_env, ctx) = context();
 
         assert_eq!(
-            command_status(&ctx, "printf 'working\\nextra'").as_deref(),
+            command_status(target(&ctx), "printf 'working\\nextra'").as_deref(),
             Some("working")
         );
     }
@@ -529,11 +571,10 @@ mod tests {
     #[test]
     fn command_status_runs_in_the_checkout() {
         let (_env, ctx) = context();
-        std::fs::write(ctx.path.join(".git").join("agent-status"), "blocked\n").unwrap();
 
         assert_eq!(
-            command_status(&ctx, "cat .git/agent-status").as_deref(),
-            Some("blocked")
+            command_status(target(&ctx), "cat README.md").as_deref(),
+            Some("hello")
         );
     }
 
@@ -542,27 +583,23 @@ mod tests {
         let (_env, ctx) = context();
 
         assert_eq!(
-            command_status(&ctx, "echo \"$CTX_REPO/$CTX_NAME\"").as_deref(),
+            command_status(target(&ctx), "echo \"$CTX_REPO/$CTX_NAME\"").as_deref(),
             Some("origin/feat")
         );
     }
 
     #[test]
-    fn command_status_hides_an_inherited_repo_from_a_scratch_context() {
+    fn checkout_scoped_columns_say_nothing_without_a_checkout() {
         let env = test_env();
-        let path = crate::contexts::context_path(&env.cfg, None, "pad");
-        std::fs::create_dir_all(path.join(".git")).unwrap();
-        let ctx = Context {
-            repo: None,
-            name: "pad".to_string(),
-            path,
-        };
-        let _leak = crate::testutil::push_env("CTX_REPO", "leaked");
+        let ctx = crate::contexts::create(&env.cfg, None, "pad", None, None).unwrap();
+        std::fs::write(agent_status_file(&ctx.path), "idle\n").unwrap();
+        let mut cfg = env.cfg.clone();
+        cfg.status = vec![
+            column("c", Some("echo hi"), None, None),
+            column("a", None, Some("agent"), None),
+        ];
 
-        assert_eq!(
-            command_status(&ctx, "echo \"${CTX_REPO-unset}/$CTX_NAME\"").as_deref(),
-            Some("unset/pad")
-        );
+        assert_eq!(status_cells(&cfg, &ctx, None), vec!["", "", "idle"]);
     }
 
     #[test]
@@ -572,7 +609,7 @@ mod tests {
         let (_env, ctx) = context();
 
         let start = std::time::Instant::now();
-        let cell = command_status(&ctx, "sleep 5 & echo working");
+        let cell = command_status(target(&ctx), "sleep 5 & echo working");
 
         assert_eq!(cell, None);
         assert!(
@@ -591,7 +628,7 @@ mod tests {
         ];
 
         let start = std::time::Instant::now();
-        let cells = status_cells(&cfg, &ctx);
+        let cells = status_cells(&cfg, &ctx, ctx.checkouts.first());
 
         assert_eq!(cells, vec!["", "a", "b"]);
         assert!(
@@ -605,14 +642,14 @@ mod tests {
     fn command_status_swallows_failures_and_silence() {
         let (_env, ctx) = context();
 
-        assert_eq!(command_status(&ctx, "cat .git/agent-status"), None);
-        assert_eq!(command_status(&ctx, "true"), None);
+        assert_eq!(command_status(target(&ctx), "cat no-such-file"), None);
+        assert_eq!(command_status(target(&ctx), "true"), None);
     }
 
     #[test]
     fn agent_status_reads_the_status_file() {
         let (_env, ctx) = context();
-        std::fs::write(ctx.path.join(".git").join("agent-status"), "blocked\n").unwrap();
+        std::fs::write(agent_status_file(&ctx.path), "blocked\n").unwrap();
 
         assert_eq!(agent_status(&ctx).as_deref(), Some("blocked"));
     }
@@ -621,7 +658,7 @@ mod tests {
     fn agent_status_shows_how_long_active_states_have_run() {
         // The hooks rewrite the file only on change, so mtime is the state's start.
         let (_env, ctx) = context();
-        let path = ctx.path.join(".git").join("agent-status");
+        let path = agent_status_file(&ctx.path);
         std::fs::write(&path, "working\n").unwrap();
         set_mtime_secs_ago(&path, 300);
 
@@ -651,7 +688,7 @@ mod tests {
     #[test]
     fn agent_status_is_empty_in_a_stale_context() {
         let (_env, ctx) = context();
-        let path = ctx.path.join(".git").join("agent-status");
+        let path = agent_status_file(&ctx.path);
         std::fs::write(&path, "working\n").unwrap();
         set_mtime_secs_ago(&path, 2 * 86_400);
 
@@ -721,25 +758,40 @@ mod tests {
         let (env, ctx) = context();
         let _gh = env.fake_cli("gh", "exit 1");
 
-        assert_eq!(github_status(&ctx), None);
+        assert_eq!(github_status(target(&ctx)), None);
     }
 
     #[test]
     fn column_status_dispatches_on_the_column_kind() {
         let (env, ctx) = context();
         let _gh = env.fake_cli("gh", "echo 'OPEN false MERGEABLE FAILURE'");
-        std::fs::write(ctx.path.join(".git").join("agent-status"), "idle\n").unwrap();
+        std::fs::write(agent_status_file(&ctx.path), "idle\n").unwrap();
 
         assert_eq!(
-            column_status(&ctx, &column("c", Some("echo hi"), None, None)).as_deref(),
+            column_status(
+                &ctx,
+                ctx.checkouts.first(),
+                &column("c", Some("echo hi"), None, None)
+            )
+            .as_deref(),
             Some("hi")
         );
         assert_eq!(
-            column_status(&ctx, &column("a", None, Some("agent"), None)).as_deref(),
+            column_status(
+                &ctx,
+                ctx.checkouts.first(),
+                &column("a", None, Some("agent"), None)
+            )
+            .as_deref(),
             Some("idle")
         );
         assert_eq!(
-            column_status(&ctx, &column("g", None, Some("github"), None)).as_deref(),
+            column_status(
+                &ctx,
+                ctx.checkouts.first(),
+                &column("g", None, Some("github"), None)
+            )
+            .as_deref(),
             Some("failing")
         );
     }
@@ -748,16 +800,16 @@ mod tests {
     fn git_state_is_empty_for_a_clean_checkout() {
         let (_env, ctx) = context();
 
-        assert_eq!(git_state(&ctx), "");
+        assert_eq!(git_state(target(&ctx)), "");
     }
 
     #[test]
     fn git_state_marks_dirty_and_unpushed_work() {
         let (_env, ctx) = context();
-        commit_file(&ctx.path, "work.txt", "x\n");
-        std::fs::write(ctx.path.join("scratch.txt"), "x\n").unwrap();
+        commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
+        std::fs::write(ctx.checkouts[0].path.join("scratch.txt"), "x\n").unwrap();
 
-        assert_eq!(git_state(&ctx), "* ↑1");
+        assert_eq!(git_state(target(&ctx)), "* ↑1");
     }
 
     #[test]
@@ -768,16 +820,22 @@ mod tests {
             column("claude", None, Some("agent"), None),
             column("ci", Some("false"), None, None),
         ];
-        std::fs::write(ctx.path.join(".git").join("agent-status"), "working\n").unwrap();
-        std::fs::write(ctx.path.join("scratch.txt"), "x\n").unwrap();
+        std::fs::write(agent_status_file(&ctx.path), "working\n").unwrap();
+        std::fs::write(ctx.checkouts[0].path.join("scratch.txt"), "x\n").unwrap();
 
-        assert_eq!(status_cells(&cfg, &ctx), vec!["*", "working 0s", ""]);
+        assert_eq!(
+            status_cells(&cfg, &ctx, ctx.checkouts.first()),
+            vec!["*", "working 0s", ""]
+        );
     }
 
     #[test]
     fn status_cells_without_columns_report_git_state() {
         let (env, ctx) = context();
 
-        assert_eq!(status_cells(&env.cfg, &ctx), vec![""]);
+        assert_eq!(
+            status_cells(&env.cfg, &ctx, ctx.checkouts.first()),
+            vec![""]
+        );
     }
 }

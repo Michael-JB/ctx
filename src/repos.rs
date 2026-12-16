@@ -133,9 +133,10 @@ fn check_repo_name(name: &str) -> Result<()> {
             "repo name '{name}' may only use letters, digits, '.', '_' and '-'"
         ));
     }
-    // '.' would put checkouts straight under the contexts root, '..' above
-    // it, and '.git' would make the root look like a repository.
-    if name.chars().all(|ch| ch == '.') || name == ".git" {
+    // A checkout is a directory of this name in its context: '.' and '..'
+    // are not directories of their own, '.git' would make the context look
+    // like a repository, and '.ctx' is where a context keeps its own state.
+    if name.chars().all(|ch| ch == '.') || name == ".git" || name == ".ctx" {
         return msg(format!("repo name '{name}' is not a usable directory name"));
     }
     Ok(())
@@ -184,9 +185,6 @@ pub fn add_repo(cfg: &Config, url: &str, name: Option<&str>) -> Result<String> {
         let _ = std::fs::remove_dir_all(&path);
         return Err(err);
     }
-    // The repo's contexts directory is part of its registration: users may
-    // place files there (e.g. an .envrc) before any context exists.
-    std::fs::create_dir_all(cfg.contexts_dir.join(&name))?;
     Ok(name)
 }
 
@@ -410,16 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn add_repo_creates_the_contexts_dir() {
-        let env = test_env();
-        let origin = env.origin();
-
-        add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-
-        assert!(env.cfg.contexts_dir.join("origin").is_dir());
-    }
-
-    #[test]
     fn add_repo_mirrors_only_the_default_branch() {
         let env = test_env();
         let origin = env.origin();
@@ -471,7 +459,7 @@ mod tests {
                 add_repo(&env.cfg, &origin.to_string_lossy(), Some(name)).expect_err("must reject");
             assert!(err.to_string().contains("may only use"), "{name}");
         }
-        for name in [".", "..", ".git"] {
+        for name in [".", "..", ".git", ".ctx"] {
             let err =
                 add_repo(&env.cfg, &origin.to_string_lossy(), Some(name)).expect_err("must reject");
             assert!(err.to_string().contains("not a usable"), "{name}");

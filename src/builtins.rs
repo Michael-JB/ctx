@@ -17,7 +17,7 @@ fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>) -> Strin
         command = format!("{command} {args}");
     }
     match values {
-        // A recreated session resumes the checkout's conversation.
+        // A recreated session resumes the directory's conversation.
         None => command.push_str(" --continue"),
         Some(values) => {
             if let Some(prompt) = values.get("prompt") {
@@ -25,7 +25,7 @@ fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>) -> Strin
             }
         }
     }
-    // Pre-trust the checkout so the session doesn't stop at the trust dialog.
+    // Pre-trust the directory so the session doesn't stop at the trust dialog.
     // Run through `sh` so the composed line parses the same everywhere: the
     // shell that ends up reading it may not speak POSIX quoting (fish).
     format!(
@@ -36,9 +36,9 @@ fn claude(args: Option<&str>, values: Option<&HashMap<String, String>>) -> Strin
 
 pub const PANE_BUILTINS: &[&str] = &["claude"];
 
-/// Bring along what the builtins keep about a checkout outside of it, keyed
-/// by its path, after the checkout moved from `from` to `to`.
-pub fn checkout_moved(from: &Path, to: &Path) {
+/// Builtins store per-directory state outside the directory, keyed by its
+/// path. Move that state after the directory moved from `from` to `to`.
+pub fn directory_moved(from: &Path, to: &Path) {
     crate::claude_transcripts::relocate(from, to);
 }
 
