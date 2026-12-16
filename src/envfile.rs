@@ -59,7 +59,7 @@ mod tests {
         // Only one repo has a file. Sourcing must still succeed.
         std::fs::write(repo_file(&env.cfg, "tool"), "export FROM_TOOL=yes\n").unwrap();
 
-        let output = crate::git::new_command("sh")
+        let output = crate::proc::new_command("sh")
             .arg("-c")
             .arg(". \"$1\" && echo \"$FROM_TOOL\"")
             .arg("sh")

@@ -42,31 +42,13 @@ impl std::fmt::Display for GitError {
     }
 }
 
-/// A Command for any program, with the test environment applied under tests.
-pub(crate) fn new_command(program: &str) -> Command {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new(program);
-    #[cfg(test)]
-    crate::testutil::apply_test_env(&mut cmd);
-    cmd
-}
-
-/// Wraps a closure that will run on another thread. Under tests, the
-/// calling test's environment stubs then apply on that thread too.
-#[cfg(test)]
-pub(crate) use crate::testutil::propagate_env as carry_env;
-#[cfg(not(test))]
-pub(crate) fn carry_env<R, F: FnOnce() -> R + Send>(f: F) -> F {
-    f
-}
-
 fn command_with(
     args: &[&str],
     cwd: Option<&Path>,
     ssh_configured: bool,
     keep_prompt: bool,
 ) -> Command {
-    let mut cmd = new_command("git");
+    let mut cmd = crate::proc::new_command("git");
     cmd.args(STALL_CONFIG)
         .args(args)
         .current_dir(cwd.unwrap_or(Path::new(SAFE_CWD)));
@@ -317,7 +299,7 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
-        let _askpass = crate::testutil::push_env("GIT_ASKPASS", &askpass.to_string_lossy());
+        let _askpass = crate::proc::push_env("GIT_ASKPASS", &askpass.to_string_lossy());
 
         assert_eq!(
             fill_credentials("https://example.com/proj").unwrap(),
@@ -331,8 +313,8 @@ mod tests {
 
     #[test]
     fn fill_credentials_fails_without_a_prompt() {
-        let _prompt = crate::testutil::push_env("GIT_TERMINAL_PROMPT", "0");
-        let _askpass = crate::testutil::push_env("GIT_ASKPASS", "");
+        let _prompt = crate::proc::push_env("GIT_TERMINAL_PROMPT", "0");
+        let _askpass = crate::proc::push_env("GIT_ASKPASS", "");
 
         let err = fill_credentials("https://example.com/proj").expect_err("nothing to fill from");
 

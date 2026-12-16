@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
@@ -6,9 +6,9 @@ use std::process::Stdio;
 use sha2::{Digest, Sha256};
 
 use crate::contexts::Context;
-use crate::git::new_command;
 use crate::layout::{Node, SplitDirection, resolve_layout};
-use crate::multiplexer::{Multiplexer, MultiplexerError, env_truthy, env_var};
+use crate::multiplexer::{Multiplexer, MultiplexerError};
+use crate::proc::{env_truthy, env_var, new_command};
 use crate::shellrun::via_shell;
 
 // macOS caps sockaddr_un paths at 104 bytes including the terminator, and
@@ -123,9 +123,7 @@ fn render_layout(layout: &Node, cwd: &Path) -> Result<String, MultiplexerError> 
 /// the current session and never reaches the attach subcommand; hiding the
 /// session env makes the command run as if from outside.
 fn env_without_zellij() -> Vec<(String, String)> {
-    let mut env: BTreeMap<String, String> = std::env::vars().collect();
-    #[cfg(test)]
-    crate::testutil::overlay_env(&mut env);
+    let mut env = crate::proc::env_vars();
     env.retain(|key, _| !key.starts_with("ZELLIJ"));
     env.into_iter().collect()
 }
@@ -341,7 +339,8 @@ mod tests {
 
     use super::*;
     use crate::layout::{Pane, Split};
-    use crate::testutil::{push_env, test_env};
+    use crate::proc::push_env;
+    use crate::testutil::test_env;
 
     fn ctx(repo: &str, name: &str) -> Context {
         Context {

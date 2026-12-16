@@ -1,0 +1,140 @@
+//! The programs ctx runs and the environment it reads.
+//!
+//! Every subprocess is built with `new_command`, and the environment is
+//! read with `env_var` or `env_vars`. Under tests, both see variables that
+//! one test set for its own thread, because tests share the process.
+
+use std::collections::BTreeMap;
+use std::process::Command;
+
+/// A command for `program`.
+pub(crate) fn new_command(program: &str) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(test)]
+    test_env::apply(&mut cmd);
+    cmd
+}
+
+/// Wraps a closure that will run on another thread, so that the thread
+/// sees the same environment as the caller.
+#[cfg(not(test))]
+pub(crate) fn carry_env<R, F: FnOnce() -> R + Send>(f: F) -> F {
+    f
+}
+#[cfg(test)]
+pub(crate) use test_env::carry as carry_env;
+
+pub(crate) fn env_var(key: &str) -> Option<String> {
+    #[cfg(test)]
+    if let Some(value) = test_env::get(key) {
+        return Some(value);
+    }
+    std::env::var(key).ok()
+}
+
+/// Whether the variable is set and not empty.
+pub(crate) fn env_truthy(key: &str) -> bool {
+    env_var(key).is_some_and(|value| !value.is_empty())
+}
+
+/// The whole environment.
+pub(crate) fn env_vars() -> BTreeMap<String, String> {
+    #[allow(unused_mut)]
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    #[cfg(test)]
+    test_env::overlay(&mut env);
+    env
+}
+
+#[cfg(test)]
+pub use test_env::{EnvGuard, push_env};
+
+#[cfg(test)]
+mod test_env {
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::OnceLock;
+
+    static GIT_ISOLATION: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+
+    /// A git config for every test subprocess, so that no test reads the
+    /// user's. It applies to every program because any of them may run git.
+    fn isolated_gitconfig() -> &'static Path {
+        let (_, path) = GIT_ISOLATION.get_or_init(|| {
+            let dir = tempfile::tempdir().expect("create git isolation dir");
+            let path = dir.path().join("gitconfig");
+            std::fs::write(
+                &path,
+                "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
+            )
+            .expect("write isolated gitconfig");
+            (dir, path)
+        });
+        path
+    }
+
+    thread_local! {
+        static EXTRA_ENV: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn apply(cmd: &mut Command) {
+        cmd.env("GIT_CONFIG_GLOBAL", isolated_gitconfig());
+        cmd.env("GIT_CONFIG_SYSTEM", "/dev/null");
+        EXTRA_ENV.with(|extra| {
+            for (key, value) in extra.borrow().iter() {
+                cmd.env(key, value);
+            }
+        });
+    }
+
+    /// Set an environment variable for this thread, until the guard drops.
+    pub fn push_env(key: &str, value: &str) -> EnvGuard {
+        EXTRA_ENV.with(|extra| {
+            extra
+                .borrow_mut()
+                .push((key.to_string(), value.to_string()));
+        });
+        EnvGuard
+    }
+
+    pub struct EnvGuard;
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            EXTRA_ENV.with(|extra| {
+                extra.borrow_mut().pop();
+            });
+        }
+    }
+
+    /// The latest value pushed for the variable on this thread.
+    pub fn get(key: &str) -> Option<String> {
+        EXTRA_ENV.with(|extra| {
+            extra
+                .borrow()
+                .iter()
+                .rev()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.clone())
+        })
+    }
+
+    pub fn overlay(env: &mut BTreeMap<String, String>) {
+        EXTRA_ENV.with(|extra| {
+            for (key, value) in extra.borrow().iter() {
+                env.insert(key.clone(), value.clone());
+            }
+        });
+    }
+
+    pub fn carry<R, F: FnOnce() -> R + Send>(f: F) -> impl FnOnce() -> R + Send {
+        let snapshot: Vec<(String, String)> = EXTRA_ENV.with(|extra| extra.borrow().clone());
+        move || {
+            EXTRA_ENV.with(|extra| *extra.borrow_mut() = snapshot);
+            f()
+        }
+    }
+}

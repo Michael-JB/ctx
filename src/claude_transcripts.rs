@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::multiplexer::env_var;
+use crate::proc::env_var;
 
 /// Where the transcripts live: one directory per project key, under the
 /// config dir (`~/.claude` unless CLAUDE_CONFIG_DIR says otherwise).

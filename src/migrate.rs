@@ -496,8 +496,7 @@ mod tests {
     fn the_agent_state_follows_the_context() {
         let env = registered();
         let claude_dir = env.root().join("claude");
-        let _config_dir =
-            crate::testutil::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());
+        let _config_dir = crate::proc::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());
         let old = legacy_context(&env, &env.cfg.contexts_dir, "feat");
         let projects = claude_dir.join("projects");
         let before = projects.join(project_key(&resolved(&old)));

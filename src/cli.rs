@@ -1647,7 +1647,7 @@ mod tests {
             std::os::unix::fs::PermissionsExt::from_mode(0o755),
         )
         .unwrap();
-        let _askpass = crate::testutil::push_env("GIT_ASKPASS", &askpass.to_string_lossy());
+        let _askpass = crate::proc::push_env("GIT_ASKPASS", &askpass.to_string_lossy());
         let (deps, _mux) = deps_for(&env);
 
         let run = invoke(&["repo", "add", "https://git@example.com/proj"], &deps);
@@ -1662,8 +1662,8 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         let _git = env.https_git(&origin);
-        let _prompt = crate::testutil::push_env("GIT_TERMINAL_PROMPT", "0");
-        let _askpass = crate::testutil::push_env("GIT_ASKPASS", "");
+        let _prompt = crate::proc::push_env("GIT_TERMINAL_PROMPT", "0");
+        let _askpass = crate::proc::push_env("GIT_ASKPASS", "");
         let (deps, _mux) = deps_for(&env);
 
         let run = invoke(&["repo", "add", "https://git@example.com/proj"], &deps);

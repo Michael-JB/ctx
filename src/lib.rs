@@ -17,6 +17,7 @@ pub mod migrate;
 pub mod multiplexer;
 pub mod multiplexers;
 pub mod picker;
+pub mod proc;
 pub mod repos;
 pub mod shellrun;
 pub mod status;

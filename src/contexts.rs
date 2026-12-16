@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use crate::checkout;
 use crate::config::Config;
 use crate::errors::{CtxError, Result, msg};
-use crate::git::new_command;
+use crate::proc::new_command;
 
 // ctx stores a context's state here.
 const META_DIR: &str = ".ctx";

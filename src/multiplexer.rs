@@ -53,21 +53,6 @@ impl MultiplexerKind {
 #[error("{0}")]
 pub struct MultiplexerError(pub String);
 
-/// An environment variable as the multiplexers see it: the test env first
-/// under tests, the process env otherwise.
-pub(crate) fn env_var(key: &str) -> Option<String> {
-    #[cfg(test)]
-    if let Some(value) = crate::testutil::get_env(key) {
-        return Some(value);
-    }
-    std::env::var(key).ok()
-}
-
-/// Python-style truthiness of an env var: set and non-empty.
-pub(crate) fn env_truthy(key: &str) -> bool {
-    env_var(key).is_some_and(|value| !value.is_empty())
-}
-
 pub trait Multiplexer: Send + Sync {
     /// Whether open() returns control instead of taking over the terminal.
     fn can_open_in_place(&self) -> bool;
