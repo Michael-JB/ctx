@@ -711,76 +711,10 @@ pub fn main() -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
-
     use super::*;
     use crate::contexts::Context;
-    use crate::multiplexer::MultiplexerError;
+    use crate::multiplexers::fake::FakeMux;
     use crate::testutil::{TestEnv, commit_file, test_env};
-
-    /// Spy double: canned exists() answers plus a record of open/kill calls.
-    #[derive(Default)]
-    struct SpyState {
-        running: Vec<String>,
-        current: Option<String>,
-        opened: Vec<String>,
-        created: Vec<String>,
-        killed: Vec<String>,
-        path_present_at_kill: Option<bool>,
-        values: Vec<Option<HashMap<String, String>>>,
-    }
-
-    #[derive(Clone, Default)]
-    struct SpyMultiplexer(Arc<Mutex<SpyState>>);
-
-    impl SpyMultiplexer {
-        fn state(&self) -> std::sync::MutexGuard<'_, SpyState> {
-            self.0.lock().unwrap()
-        }
-    }
-
-    impl Multiplexer for SpyMultiplexer {
-        fn can_open_in_place(&self) -> bool {
-            true
-        }
-
-        fn exists(&self, ctx: &Context) -> bool {
-            self.state().running.contains(&ctx.dir_name())
-        }
-
-        fn is_current(&self, ctx: &Context) -> bool {
-            self.state().current.as_deref() == Some(ctx.dir_name().as_str())
-        }
-
-        fn create(
-            &self,
-            ctx: &Context,
-            values: Option<&HashMap<String, String>>,
-        ) -> std::result::Result<(), MultiplexerError> {
-            let mut state = self.state();
-            state.created.push(ctx.name.clone());
-            state.values.push(values.cloned());
-            Ok(())
-        }
-
-        fn attach(
-            &self,
-            ctx: &Context,
-            values: Option<&HashMap<String, String>>,
-        ) -> std::result::Result<(), MultiplexerError> {
-            let mut state = self.state();
-            state.opened.push(ctx.name.clone());
-            state.values.push(values.cloned());
-            Ok(())
-        }
-
-        fn kill(&self, ctx: &Context) -> std::result::Result<(), MultiplexerError> {
-            let mut state = self.state();
-            state.path_present_at_kill = Some(ctx.path.exists());
-            state.killed.push(ctx.name.clone());
-            Ok(())
-        }
-    }
 
     struct Run {
         code: i32,
@@ -817,8 +751,8 @@ mod tests {
         }
     }
 
-    fn deps_for(env: &TestEnv) -> (Deps, SpyMultiplexer) {
-        let mux = SpyMultiplexer::default();
+    fn deps_for(env: &TestEnv) -> (Deps, FakeMux) {
+        let mux = FakeMux::default();
         (
             Deps {
                 cfg: env.cfg.clone(),
@@ -828,7 +762,7 @@ mod tests {
         )
     }
 
-    fn registered() -> (TestEnv, Deps, SpyMultiplexer) {
+    fn registered() -> (TestEnv, Deps, FakeMux) {
         let env = test_env();
         let origin = env.origin();
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
@@ -913,7 +847,7 @@ mod tests {
         assert!(run.out.contains("created feat"));
     }
 
-    fn two_repos() -> (TestEnv, Deps, SpyMultiplexer) {
+    fn two_repos() -> (TestEnv, Deps, FakeMux) {
         let (env, deps, mux) = registered();
         let tool = env.make_origin("tool", false);
         crate::testutil::git(&["branch", "release"], &tool);
@@ -935,7 +869,7 @@ mod tests {
         let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
         assert_eq!(ctx.repos(), "origin, tool");
         assert!(!ctx.path.join("tool").join("on-main.txt").exists());
-        assert_eq!(mux.state().opened, ["feat"]);
+        assert_eq!(mux.opened(), ["feat"]);
     }
 
     #[test]
@@ -951,8 +885,7 @@ mod tests {
         let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
         assert_eq!(ctx.repos(), "origin, tool");
         // The session is not touched.
-        let state = mux.state();
-        assert!(state.killed.is_empty() && state.opened.is_empty() && state.created.is_empty());
+        assert!(mux.calls().is_empty());
     }
 
     #[test]
@@ -993,7 +926,7 @@ mod tests {
 
         invoke(&["new", "feat", "-r", "origin"], &deps);
 
-        assert_eq!(mux.state().opened, ["feat"]);
+        assert_eq!(mux.opened(), ["feat"]);
     }
 
     #[test]
@@ -1014,10 +947,9 @@ mod tests {
         let run = invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
 
         assert_eq!(run.code, 0);
-        let state = mux.state();
-        assert_eq!(state.created, ["feat"]);
-        assert!(state.opened.is_empty());
-        assert_eq!(state.values, [Some(HashMap::new())]);
+        assert_eq!(mux.created(), ["feat"]);
+        assert!(mux.opened().is_empty());
+        assert_eq!(mux.state().values, [Some(HashMap::new())]);
     }
 
     #[test]
@@ -1030,9 +962,8 @@ mod tests {
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created pad at"));
         assert!(env.cfg.contexts_dir.join("pad/.ctx").is_dir());
-        let state = mux.state();
-        assert_eq!(state.opened, ["pad"]);
-        assert_eq!(state.values, [Some(HashMap::new())]);
+        assert_eq!(mux.opened(), ["pad"]);
+        assert_eq!(mux.state().values, [Some(HashMap::new())]);
     }
 
     #[test]
@@ -1055,9 +986,8 @@ mod tests {
         let run = invoke(&["new", "pad", "--detach"], &deps);
 
         assert_eq!(run.code, 0);
-        let state = mux.state();
-        assert_eq!(state.created, ["pad"]);
-        assert!(state.opened.is_empty());
+        assert_eq!(mux.created(), ["pad"]);
+        assert!(mux.opened().is_empty());
     }
 
     #[test]
@@ -1205,7 +1135,7 @@ mod tests {
         let run = invoke(&["open", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert_eq!(mux.state().opened, ["feat"]);
+        assert_eq!(mux.opened(), ["feat"]);
     }
 
     #[test]
@@ -1217,7 +1147,7 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("unarchived feat"));
-        assert_eq!(mux.state().opened, ["feat"]);
+        assert_eq!(mux.opened(), ["feat"]);
         assert!(contexts::list_archived(&deps.cfg).is_empty());
         assert!(
             contexts::find_context(&deps.cfg, "feat")
@@ -1348,7 +1278,7 @@ mod tests {
 
         invoke(&["rm", "feat"], &deps);
 
-        assert_eq!(mux.state().killed, ["feat"]);
+        assert_eq!(mux.killed(), ["feat"]);
     }
 
     #[test]
@@ -1366,9 +1296,8 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(!ctx.path.exists());
-        let state = mux.state();
-        assert_eq!(state.killed, ["feat"]);
-        assert_eq!(state.path_present_at_kill, Some(false));
+        assert_eq!(mux.killed(), ["feat"]);
+        assert_eq!(mux.state().path_present_at_kill, Some(false));
     }
 
     #[test]
@@ -1392,7 +1321,7 @@ mod tests {
         std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_ne!(run.code, 0);
-        assert_eq!(mux.state().killed, ["feat"]);
+        assert_eq!(mux.killed(), ["feat"]);
     }
 
     #[test]
@@ -1410,7 +1339,7 @@ mod tests {
 
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_ne!(run.code, 0);
-        assert!(mux.state().killed.is_empty());
+        assert!(mux.killed().is_empty());
         assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
     }
 
@@ -1439,7 +1368,7 @@ mod tests {
         let result = remove_one(&deps, &mut io, "feat", false);
 
         assert!(result.is_err(), "the broken pipe must still surface");
-        assert_eq!(mux.state().killed, ["feat"]);
+        assert_eq!(mux.killed(), ["feat"]);
     }
 
     #[test]
@@ -1488,7 +1417,7 @@ mod tests {
         let run = invoke(&["rm", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert_eq!(mux.state().killed, ["feat"]);
+        assert_eq!(mux.killed(), ["feat"]);
     }
 
     #[test]
@@ -1525,7 +1454,7 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("archived feat"));
-        assert_eq!(mux.state().killed, ["feat"]);
+        assert_eq!(mux.killed(), ["feat"]);
         assert_eq!(
             contexts::find_archived(&deps.cfg, "feat").unwrap().path,
             ctx.path
@@ -1618,7 +1547,7 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("unarchived feat"));
-        assert!(mux.state().opened.is_empty());
+        assert!(mux.opened().is_empty());
         assert!(
             contexts::find_context(&deps.cfg, "feat")
                 .unwrap()
@@ -1649,13 +1578,27 @@ mod tests {
         assert_eq!(run.code, 0);
         assert!(run.out.contains("renamed feat to better"));
         assert_eq!(mux.state().running, ["feat"]);
-        assert!(mux.state().killed.is_empty());
+        assert!(mux.killed().is_empty());
         let renamed = contexts::find_context(&deps.cfg, "better").unwrap();
         assert_eq!(renamed.path, ctx.path);
         assert_eq!(
             crate::checkout::current_branch(&renamed.checkouts[0].path),
             "feat"
         );
+    }
+
+    #[test]
+    fn rm_of_a_renamed_context_kills_its_session() {
+        let (_env, deps, mux) = registered();
+        create(&deps, "feat");
+        mux.state().running.push("feat".to_string());
+        assert_eq!(invoke(&["rename", "feat", "better"], &deps).code, 0);
+
+        let run = invoke(&["rm", "--force", "better"], &deps);
+
+        assert_eq!(run.code, 0);
+        assert_eq!(mux.killed(), ["feat"]);
+        assert!(mux.state().running.is_empty());
     }
 
     #[test]

@@ -1,3 +1,5 @@
+#[cfg(test)]
+pub mod fake;
 pub mod tmux;
 pub mod zellij;
 
