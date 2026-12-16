@@ -74,7 +74,7 @@ pub fn cell_style(cell: &str) -> Option<&'static str> {
 }
 
 // Colours for well-known status words, keyed by value so that command
-// providers speaking the same vocabulary get them too. GitHub's conventions
+// providers speaking the same vocabulary get them too. Forge conventions
 // for PR and check states; attention-based colours for agent states (red
 // needs you now, yellow wants new instructions, green is progressing).
 pub const STATUS_STYLES: &[(&str, &str)] = &[
