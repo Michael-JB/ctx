@@ -1466,24 +1466,28 @@ impl CtxTui {
     }
 
     fn confirm_delete(&mut self, ctx: Context) {
-        let problems: Vec<String> = match lifecycle::unsaved_work(&ctx) {
-            Ok(unsaved) => unsaved.iter().map(ToString::to_string).collect(),
-            Err(err) => {
-                self.alert(err.to_string());
-                return;
+        let (message, label) = match lifecycle::unsaved_work(&ctx) {
+            Ok(unsaved) if unsaved.is_empty() => {
+                (format!("Permanently delete {}?", ctx.name), "Delete")
             }
-        };
-        let (message, label) = if problems.is_empty() {
-            (format!("Permanently delete {}?", ctx.name), "Delete")
-        } else {
-            (
+            Ok(unsaved) => {
+                let unsaved: Vec<String> = unsaved.iter().map(ToString::to_string).collect();
+                (
+                    format!(
+                        "{} has {}. Permanently delete anyway?",
+                        ctx.name,
+                        unsaved.join(" and ")
+                    ),
+                    "Force delete",
+                )
+            }
+            Err(err) => (
                 format!(
-                    "{} has {}. Permanently delete anyway?",
-                    ctx.name,
-                    problems.join(" and ")
+                    "Could not check {} for unsaved work: {err}. Permanently delete anyway?",
+                    ctx.name
                 ),
                 "Force delete",
-            )
+            ),
         };
         self.modal = Some(Modal::Confirm {
             message,
@@ -1625,6 +1629,8 @@ impl CtxTui {
         self.workers += 1;
         spawn_worker(move || {
             let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
+            // Whether the busy state was already ended below.
+            let mut idle = false;
             let done = match mode {
                 Teardown::Archive => lifecycle.archive(&ctx),
                 Teardown::Delete => lifecycle.begin_delete(&ctx).and_then(|deletion| {
@@ -1635,12 +1641,14 @@ impl CtxTui {
                         finish_busy: true,
                         ..WorkerDone::default()
                     }));
-                    lifecycle.finish_delete(deletion)
+                    idle = true;
+                    lifecycle.finish_delete(deletion, || {})
                 }),
             };
             let _ = tx.send(Event::Worker(WorkerDone {
                 reload: true,
-                finish_busy: true,
+                // Another operation may be busy by now.
+                finish_busy: !idle,
                 alert: done.err().map(|err| err.to_string()),
                 finished: true,
                 ..WorkerDone::default()

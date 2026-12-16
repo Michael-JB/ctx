@@ -48,7 +48,7 @@ impl MultiplexerKind {
 #[error("{0}")]
 pub struct MultiplexerError(pub String);
 
-/// Runs sessions. tmux and zellij implement it.
+/// Runs sessions.
 pub trait Multiplexer: Send + Sync {
     /// Whether open() returns control instead of taking over the terminal.
     fn can_open_in_place(&self) -> bool;
