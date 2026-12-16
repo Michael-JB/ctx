@@ -1,5 +1,6 @@
 #[cfg(test)]
 pub mod fake;
+mod shellrun;
 pub mod tmux;
 pub mod zellij;
 
