@@ -222,7 +222,7 @@ pub struct CtxTui {
     filter: Option<Filter>,
     modal: Option<Modal>,
     // Alerts that arrived while a prompt or confirm was open; shown once
-    // the popup closes (Textual stacked screens instead).
+    // the popup closes.
     pending_alerts: Vec<String>,
     // Mirror refreshes started when a new-context checklist was accepted,
     // keyed by repo.
@@ -362,9 +362,9 @@ impl CtxTui {
 
     /// Repaint the panels from what is cheap to read; statuses fill in after.
     ///
-    /// A status provider may take seconds per context (the pr built-in
-    /// shells out to `gh`), which is more than the panels can wait for and far
-    /// more than the interface can stop responding for.
+    /// A status provider may take seconds per context, which is more than
+    /// the panels can wait for and far more than the interface can stop
+    /// responding for.
     fn reload(&mut self) {
         let filter = self.filter.take();
         let selected = filter
@@ -680,8 +680,8 @@ impl CtxTui {
         if !self.busy.is_empty() {
             self.spinner_frame += 1;
         }
-        // Background polling only runs with status columns configured,
-        // like the original; a bare listing refreshes on demand.
+        // Background polling only runs with status columns configured;
+        // a bare listing refreshes on demand.
         if self.cfg.status.is_empty() {
             return;
         }
@@ -811,8 +811,7 @@ impl CtxTui {
             return;
         };
         match modal {
-            // q and R stay live under popups, like the app-level bindings
-            // that kept firing beneath Textual's modal screens.
+            // q and R stay live under popups.
             Modal::Alert { message } => match key.code {
                 KeyCode::Esc | KeyCode::Enter => {}
                 KeyCode::Char('q') => self.quit = true,
@@ -1772,8 +1771,7 @@ impl CtxTui {
             .collect();
         let table = self.table_mut(target);
         table.rows = matching;
-        // Each keystroke re-selects the top match, like the original's
-        // clear-and-refill (whose clear reset the cursor).
+        // Each keystroke re-selects the top match.
         table.move_cursor(0);
     }
 

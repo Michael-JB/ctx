@@ -43,8 +43,8 @@ fn expand_user(path: &str) -> PathBuf {
         return home().join(rest);
     }
     if let Some(rest) = path.strip_prefix('~') {
-        // ~user forms resolve via the pwd database, like Python's
-        // expanduser; an unknown user stays verbatim, also like it.
+        // ~user forms resolve via the pwd database; an unknown user stays
+        // verbatim.
         let (user, sub) = match rest.split_once('/') {
             Some((user, sub)) => (user, Some(sub)),
             None => (rest, None),

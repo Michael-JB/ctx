@@ -152,8 +152,7 @@ fn spawn_error(args: &[&str], err: std::io::Error) -> GitError {
 }
 
 // In-flight git process groups, so cancellation can end a transfer and its
-// ssh child instead of orphaning them (the asyncio version killed the group
-// on task cancellation; here quit and SIGINT do the equivalent).
+// ssh child instead of orphaning them.
 static INFLIGHT: Mutex<Vec<i32>> = Mutex::new(Vec::new());
 static INTERRUPTED: LazyLock<Arc<AtomicBool>> = LazyLock::new(|| Arc::new(AtomicBool::new(false)));
 

@@ -66,7 +66,7 @@ pub trait Builtin: Sync {
     /// arguments from the layout.
     fn command(&self, args: Option<&str>, launch: Launch, place: &Place) -> String;
 
-    /// Checkouts were added to a context whose session is running.
+    /// Checkouts were added to an existing context.
     fn checkouts_added(&self, _checkouts: &[PathBuf]) {}
 
     /// Run one of the builtin's own commands.

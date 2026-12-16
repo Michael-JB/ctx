@@ -112,7 +112,7 @@ pub(crate) fn user_home(user: &str) -> Option<PathBuf> {
     passwd_home(|| unsafe { libc::getpwnam(name.as_ptr()) })
 }
 
-/// $HOME, falling back to the pwd database like Python's Path.home().
+/// $HOME, falling back to the pwd database.
 pub(crate) fn home() -> PathBuf {
     if let Some(home) = env_var("HOME").filter(|home| !home.is_empty()) {
         return PathBuf::from(home);
@@ -120,7 +120,7 @@ pub(crate) fn home() -> PathBuf {
     passwd_home(|| unsafe { libc::getpwuid(libc::getuid()) }).unwrap_or_else(|| PathBuf::from("/"))
 }
 
-/// POSIX shell quoting with Python shlex.quote's exact output shape.
+/// Quote `s` as one word for a POSIX shell.
 pub fn quote(s: &str) -> String {
     if s.is_empty() {
         return "''".to_string();

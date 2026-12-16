@@ -83,7 +83,7 @@ enum Commands {
     },
     /// Attach to a context's session, unarchiving it and recreating the session if needed.
     Open { name: String },
-    /// List contexts with branch, dirtiness, and session state.
+    /// List contexts with their repos, branches and statuses.
     List {
         /// List archived contexts instead.
         #[arg(long)]
