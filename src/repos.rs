@@ -9,6 +9,17 @@ pub fn repo_path(cfg: &Config, name: &str) -> PathBuf {
     cfg.repos_dir.join(format!("{name}.git"))
 }
 
+/// The path of a registered repo, or an error that says how to register it.
+pub fn registered(cfg: &Config, name: &str) -> Result<PathBuf> {
+    let path = repo_path(cfg, name);
+    if !path.exists() {
+        return msg(format!(
+            "repo '{name}' is not registered (ctx repo add <url>)"
+        ));
+    }
+    Ok(path)
+}
+
 pub fn repo_names(cfg: &Config) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(&cfg.repos_dir) else {
         return Vec::new();
