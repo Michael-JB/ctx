@@ -242,12 +242,16 @@ pub fn git(args: &[&str], cwd: Option<&Path>) -> Result<String, GitError> {
 
 /// Whether git accepts `name` as a branch name.
 pub fn is_branch_name(name: &str) -> bool {
-    // cwd="/": the process's own cwd may have been deleted under it.
-    crate::proc::new_command("git")
-        .args(["check-ref-format", &format!("refs/heads/{name}")])
-        .current_dir("/")
+    command(&["check-ref-format", &format!("refs/heads/{name}")], None)
         .output()
         .is_ok_and(|output| output.status.success())
+}
+
+/// The first line git prints in `cwd`, or None if it fails, prints
+/// nothing or takes longer than `timeout`. For displays that must stay
+/// quick and quiet.
+pub fn first_line(args: &[&str], cwd: &Path, timeout: std::time::Duration) -> Option<String> {
+    crate::proc::first_line(command(args, Some(cwd)), timeout)
 }
 
 /// Like `git`, but quiet: stderr is captured into the error rather than

@@ -1,7 +1,6 @@
 //! Status column providers: user commands plus the built-ins.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use crate::config::{Config, StatusBuiltin, StatusColumn, StatusSource};
@@ -18,33 +17,19 @@ pub struct Target<'a> {
     pub checkout: &'a Checkout,
 }
 
-/// First line of a command's output, run in the checkout; None if it yields nothing.
+/// The `command` provider: the first line a user-configured shell
+/// command prints, run in the checkout.
 ///
-/// Failures (non-zero exit, timeout, missing executable) also yield None: the
+/// Failures (non-zero exit, timeout, missing executable) yield None: the
 /// contract is "produce a status or stay quiet", so a broken or inapplicable
 /// provider must not break listings.
-fn run(mut cmd: Command, target: Target) -> Option<String> {
-    cmd.current_dir(&target.checkout.path)
+pub fn command_status(target: Target, command: &str) -> Option<String> {
+    let mut cmd = new_command("sh");
+    cmd.args(["-c", command])
+        .current_dir(&target.checkout.path)
         .env("CTX_NAME", &target.ctx.name)
         .env("CTX_REPO", &target.checkout.repo);
     first_line(cmd, TIMEOUT)
-}
-
-fn run_argv(argv: &[&str], target: Target) -> Option<String> {
-    let mut cmd = new_command(argv[0]);
-    cmd.args(&argv[1..]);
-    run(cmd, target)
-}
-
-fn run_shell(command: &str, target: Target) -> Option<String> {
-    let mut cmd = new_command("sh");
-    cmd.args(["-c", command]);
-    run(cmd, target)
-}
-
-/// The `command` provider: a user-configured shell command.
-pub fn command_status(target: Target, command: &str) -> Option<String> {
-    run_shell(command, target)
 }
 
 /// The path of the agent-status file of the context at `root`.
@@ -241,21 +226,10 @@ pub fn column_status(
 /// Compact git state: `*` for uncommitted changes, `↑n` for unpushed commits.
 pub fn git_state(target: Target) -> String {
     // Both probes can idle up to the timeout; overlap them.
+    let git = |args: &[&str]| crate::git::first_line(args, &target.checkout.path, TIMEOUT);
     let (dirty, unpushed) = std::thread::scope(|scope| {
-        let dirty = scope.spawn(carry_env(|| {
-            run_argv(&["git", "status", "--porcelain"], target)
-        }));
-        let unpushed = run_argv(
-            &[
-                "git",
-                "rev-list",
-                "--count",
-                "--branches",
-                "--not",
-                "--remotes",
-            ],
-            target,
-        );
+        let dirty = scope.spawn(carry_env(|| git(&["status", "--porcelain"])));
+        let unpushed = git(&["rev-list", "--count", "--branches", "--not", "--remotes"]);
         (dirty.join().unwrap_or(None), unpushed)
     });
     let mut parts = Vec::new();
