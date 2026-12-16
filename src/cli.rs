@@ -1166,7 +1166,7 @@ mod tests {
     fn list_adds_a_column_per_status_column() {
         let (_env, mut deps, _mux) = registered();
         deps.cfg.status = vec![crate::config::StatusColumn {
-            name: "claude".to_string(),
+            name: "tool".to_string(),
             source: crate::config::StatusSource::Command("echo working".to_string()),
             interval: None,
         }];
@@ -1177,7 +1177,7 @@ mod tests {
         let lines: Vec<&str> = run.out.lines().collect();
         let header: Vec<&str> = lines[0].split_whitespace().collect();
         let row: Vec<&str> = lines[1].split_whitespace().collect();
-        assert_eq!(header, ["NAME", "REPO", "BRANCH", "STATUS", "CLAUDE"]);
+        assert_eq!(header, ["NAME", "REPO", "BRANCH", "STATUS", "TOOL"]);
         assert_eq!(row, ["feat", "origin", "feat", "working"]);
     }
 

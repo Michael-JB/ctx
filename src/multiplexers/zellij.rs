@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn layout_file_runs_pane_commands_through_a_launcher() {
-        let layout_file = write_layout_file(&session("a", pane("claude 'explore x'"))).unwrap();
+        let layout_file = write_layout_file(&session("a", pane("echo 'explore x'"))).unwrap();
 
         let content = std::fs::read_to_string(&layout_file).unwrap();
         assert!(content.contains("command=\"sh\""));
@@ -461,12 +461,12 @@ mod tests {
         let script_path =
             &content[args_start..content[args_start..].find('"').unwrap() + args_start];
         let script = std::fs::read_to_string(script_path).unwrap();
-        assert!(script.contains("exec claude 'explore x' <&9 9<&-"));
+        assert!(script.contains("exec echo 'explore x' <&9 9<&-"));
     }
 
     #[test]
     fn layout_escapes_kdl_strings() {
-        let out = render_layout(&pane("claude 'say \"hi\"'"), Path::new("/w")).unwrap();
+        let out = render_layout(&pane("echo 'say \"hi\"'"), Path::new("/w")).unwrap();
 
         assert!(out.contains("args \"say \\\"hi\\\"\""));
     }

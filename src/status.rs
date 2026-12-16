@@ -285,14 +285,14 @@ mod tests {
 
     #[test]
     fn command_cells_show_their_word() {
-        let column = column("claude", Some("echo working"), None, None);
+        let column = column("tool", Some("echo working"), None, None);
 
         assert_eq!(cell_icon(&column, "working", true), "working");
     }
 
     #[test]
     fn cell_icons_keep_the_detail_after_the_word() {
-        let column = column("claude", None, Some("agent"), None);
+        let column = column("tool", None, Some("agent"), None);
 
         assert_eq!(cell_icon(&column, "working 12m", true), "working 12m");
     }
@@ -547,7 +547,7 @@ mod tests {
         let (env, ctx) = context();
         let mut cfg = env.cfg.clone();
         cfg.status = vec![
-            column("claude", None, Some("agent"), None),
+            column("tool", None, Some("agent"), None),
             column("ci", Some("false"), None, None),
         ];
         std::fs::write(agent_status_file(&ctx.path), "working\n").unwrap();
