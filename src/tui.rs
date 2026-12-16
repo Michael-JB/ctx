@@ -1651,8 +1651,9 @@ impl CtxTui {
                 }),
             };
             let _ = tx.send(Event::Worker(WorkerDone {
-                reload: true,
-                // Another operation may be busy by now.
+                // A second reload would move the cursor the user has
+                // moved since, and another operation may be busy by now.
+                reload: !idle,
                 finish_busy: !idle,
                 alert: done.err().map(|err| err.to_string()),
                 finished: true,
