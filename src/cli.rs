@@ -64,6 +64,13 @@ enum Commands {
         #[command(flatten)]
         session: SessionArgs,
     },
+    /// Check out more repos in an existing context. Its session keeps running.
+    Add {
+        name: String,
+        /// The repos to add, comma-separated. `<repo>@<branch>` works as in `ctx new`.
+        #[arg(value_name = "REPO[,REPO...]")]
+        repos: String,
+    },
     /// Attach to a context's session, unarchiving it and recreating the session if needed.
     Open { name: String },
     /// List contexts with branch, dirtiness, and session state.
@@ -201,6 +208,22 @@ fn create_and_open(
         deps.mux.create(&ctx, Some(&values))?;
     } else {
         deps.mux.open(&ctx, Some(&values))?;
+    }
+    Ok(())
+}
+
+fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
+    let ctx = contexts::find_context(&deps.cfg, name)?;
+    let specs = parse_specs(&[repos.to_string()]);
+    contexts::add_checkouts(&deps.cfg, &ctx, &specs, &contexts::Refreshes::new())?;
+    for spec in &specs {
+        writeln!(
+            io.out,
+            "added {} to {} at {}",
+            spec.repo,
+            ctx.name,
+            ctx.path.join(&spec.repo).display()
+        )?;
     }
     Ok(())
 }
@@ -552,6 +575,7 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
             repos,
             session,
         } => create_and_open(deps, io, &parse_specs(&repos), name, session)?,
+        Commands::Add { name, repos } => cmd_add(deps, io, &name, &repos)?,
         Commands::Open { name } => cmd_open(deps, io, &name)?,
         Commands::List { archived } => cmd_list(deps, io, archived)?,
         Commands::Rm { names, force } => return cmd_rm(deps, io, &names, force),
@@ -857,6 +881,34 @@ mod tests {
         assert_eq!(ctx.repos(), "origin, tool");
         assert!(!ctx.path.join("tool").join("on-main.txt").exists());
         assert_eq!(mux.state().opened, ["feat"]);
+    }
+
+    #[test]
+    fn add_checks_out_a_repo_in_a_running_context() {
+        let (_env, deps, mux) = two_repos();
+        create(&deps, "feat");
+        mux.state().running.push("feat".to_string());
+
+        let run = invoke(&["add", "feat", "tool@release"], &deps);
+
+        assert_eq!(run.code, 0, "{}", run.err);
+        assert!(run.out.contains("added tool to feat at "));
+        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        assert_eq!(ctx.repos(), "origin, tool");
+        // The session is not touched.
+        let state = mux.state();
+        assert!(state.killed.is_empty() && state.opened.is_empty() && state.created.is_empty());
+    }
+
+    #[test]
+    fn add_rejects_an_archived_context() {
+        let (_env, deps, _mux) = two_repos();
+        contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+
+        let run = invoke(&["add", "feat", "tool"], &deps);
+
+        assert_eq!(run.code, 1);
+        assert!(run.err.contains("no context 'feat'"));
     }
 
     #[test]

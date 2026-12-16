@@ -78,6 +78,10 @@ ctx new follow-up -r papaya-nvim@other-base
 ctx new my-cool-feature -r papaya-nvim,dotfiles
 ctx new follow-up -r papaya-nvim@other-base -r dotfiles
 
+# Pull a further repo into a context you are already working in; its session
+# and everything running in it carry on:
+ctx add my-cool-feature dotfiles
+
 # Leave the name out to get a generated one (e.g. holy-tiger); the TUI's new-context
 # prompt pre-fills the same, so enter accepts it and typing replaces it:
 ctx new -r papaya-nvim

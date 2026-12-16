@@ -459,6 +459,33 @@ pub fn create(
     Ok(ctx)
 }
 
+/// Check out further repos in a live context, on the branch its checkouts
+/// are on already.
+pub fn add_checkouts(
+    cfg: &Config,
+    ctx: &Context,
+    specs: &[RepoSpec],
+    refreshes: &Refreshes,
+) -> Result<Context> {
+    check_specs(cfg, specs)?;
+    for spec in specs {
+        if ctx.path.join(&spec.repo).exists() {
+            return msg(format!("'{}' already has '{}'", ctx.name, spec.repo));
+        }
+    }
+    // A renamed context keeps its old branch name, so read the branch from
+    // an existing checkout instead of deriving it from the context's name.
+    let branch = ctx
+        .checkouts
+        .iter()
+        .map(|checkout| checkout::current_branch(&checkout.path))
+        .find(|branch| !branch.is_empty())
+        .unwrap_or_else(|| branch_for(cfg, &ctx.name));
+    // A failed clone removes its own directory. Successful clones are kept.
+    let cloned = clone_all(cfg, &ctx.path, &branch, specs, refreshes);
+    cloned.map(|()| load(&ctx.path))
+}
+
 pub fn archive_path(cfg: &Config, name: &str) -> PathBuf {
     cfg.archive_dir.join(name)
 }
@@ -1108,6 +1135,77 @@ mod tests {
         .expect_err("must reject");
 
         assert!(err.to_string().contains("branch 'nope' not found"));
+        assert!(!context_path(&env.cfg, "feat").exists());
+    }
+
+    #[test]
+    fn add_checks_out_a_further_repo_beside_the_first() {
+        let env = two_repos();
+        let ctx = create(&env, "origin", "feat");
+        std::fs::write(co(&ctx).join("wip.txt"), "x\n").unwrap();
+
+        let grown = add_checkouts(&env.cfg, &ctx, &specs(&["tool"]), &Refreshes::new()).unwrap();
+
+        assert_eq!(grown.repos(), "origin, tool");
+        assert_eq!(checkout::current_branch(&grown.checkouts[1].path), "feat");
+        assert!(co(&ctx).join("wip.txt").exists());
+        assert_eq!(find_context(&env.cfg, "feat").unwrap(), grown);
+    }
+
+    #[test]
+    fn add_gives_a_context_without_a_repo_its_first() {
+        let env = two_repos();
+        let ctx = super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+
+        let grown = add_checkouts(&env.cfg, &ctx, &specs(&["tool"]), &Refreshes::new()).unwrap();
+
+        assert_eq!(checkout::current_branch(co(&grown)), "pad");
+    }
+
+    #[test]
+    fn add_follows_the_branch_of_a_renamed_context() {
+        let env = two_repos();
+        let renamed = rename_context(&env.cfg, &create(&env, "origin", "feat"), "better").unwrap();
+
+        let grown =
+            add_checkouts(&env.cfg, &renamed, &specs(&["tool"]), &Refreshes::new()).unwrap();
+
+        assert_eq!(checkout::current_branch(&grown.checkouts[1].path), "feat");
+    }
+
+    #[test]
+    fn add_rejects_a_repo_the_context_holds() {
+        let env = two_repos();
+        let ctx = create(&env, "origin", "feat");
+
+        let err = add_checkouts(&env.cfg, &ctx, &specs(&["origin"]), &Refreshes::new())
+            .expect_err("must reject");
+
+        assert!(err.to_string().contains("'feat' already has 'origin'"));
+    }
+
+    #[test]
+    fn a_failed_add_leaves_the_context_as_it_was() {
+        let env = two_repos();
+        let ctx = create(&env, "origin", "feat");
+
+        let err = add_checkouts(&env.cfg, &ctx, &specs(&["tool@nope"]), &Refreshes::new())
+            .expect_err("must reject");
+
+        assert!(err.to_string().contains("branch 'nope' not found"));
+        assert_eq!(find_context(&env.cfg, "feat").unwrap(), ctx);
+        assert!(!ctx.path.join("tool").exists());
+    }
+
+    #[test]
+    fn create_rejects_an_empty_repo_or_base() {
+        let env = two_repos();
+
+        for spec in ["origin@", "@release", ""] {
+            let err = super::create(&env.cfg, &specs(&[spec]), "feat", &Refreshes::new())
+                .expect_err("must reject");
+            assert!(err.to_string().contains("neither part empty"), "{spec}");
+        }
         assert!(!context_path(&env.cfg, "feat").exists());
     }
 
