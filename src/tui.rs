@@ -22,7 +22,7 @@ use tui_input::backend::crossterm::EventHandler;
 
 use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
-use crate::errors::{CtxError, Result as CtxResult};
+use crate::errors::Result as CtxResult;
 use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::Multiplexer;
 use crate::proc::carry_env;
@@ -245,6 +245,17 @@ fn spawn_worker<F: FnOnce() + Send + 'static>(f: F) {
     std::thread::spawn(carry_env(f));
 }
 
+/// Report an operation done: reload, end the busy state, and show `alert`.
+fn report_done(tx: &Sender<Event>, alert: Option<String>) {
+    let _ = tx.send(Event::Worker(WorkerDone {
+        reload: true,
+        finish_busy: true,
+        alert,
+        finished: true,
+        ..WorkerDone::default()
+    }));
+}
+
 /// Report deletions done as soon as the contexts are out of the listings,
 /// then finish them without holding the busy state. An early quit leaves
 /// the rest to the startup sweep.
@@ -254,14 +265,7 @@ fn report_begun(
     mux: &Arc<dyn Multiplexer>,
     begun: CtxResult<Vec<lifecycle::Deletion>>,
 ) {
-    let alert = begun.as_ref().err().map(|err| err.to_string());
-    let _ = tx.send(Event::Worker(WorkerDone {
-        reload: true,
-        finish_busy: true,
-        alert,
-        finished: true,
-        ..WorkerDone::default()
-    }));
+    report_done(tx, begun.as_ref().err().map(|err| err.to_string()));
     for deletion in begun.unwrap_or_default() {
         let (cfg, mux) = (cfg.clone(), mux.clone());
         spawn_worker(move || {
@@ -1525,7 +1529,7 @@ impl CtxTui {
         match kind {
             ConfirmKind::Delete(ctx) => {
                 self.start_busy(self.panel);
-                self.teardown_worker(ctx, Teardown::Delete);
+                self.delete_worker(ctx);
             }
             ConfirmKind::RemoveRepo(name) => {
                 self.start_busy(Panel::Repos);
@@ -1591,12 +1595,7 @@ impl CtxTui {
                                 .map(|err| format!("{}: {err}", ctx.name))
                         })
                         .collect();
-                    let begun = if failures.is_empty() {
-                        Ok(Vec::new())
-                    } else {
-                        Err(CtxError::Msg(failures.join("\n")))
-                    };
-                    report_begun(&tx, &cfg, &mux, begun);
+                    report_done(&tx, (!failures.is_empty()).then(|| failures.join("\n")));
                 });
             }
         }
@@ -1629,7 +1628,7 @@ impl CtxTui {
             return;
         };
         self.start_busy(Panel::Contexts);
-        self.teardown_worker(ctx, Teardown::Archive);
+        self.archive_worker(ctx);
     }
 
     fn rename(&mut self, ctx: &Context, name: &str) {
@@ -1640,35 +1639,40 @@ impl CtxTui {
         }
     }
 
-    fn teardown_worker(&mut self, ctx: Context, mode: Teardown) {
+    fn archive_worker(&mut self, ctx: Context) {
+        let cfg = self.cfg.clone();
+        let mux = self.mux.clone();
+        let tx = self.tx.clone();
+        self.workers += 1;
+        spawn_worker(move || {
+            let archived = Lifecycle::new(&cfg, mux.as_ref()).archive(&ctx);
+            report_done(&tx, archived.err().map(|err| err.to_string()));
+        });
+    }
+
+    fn delete_worker(&mut self, ctx: Context) {
         let cfg = self.cfg.clone();
         let mux = self.mux.clone();
         let tx = self.tx.clone();
         self.workers += 1;
         spawn_worker(move || {
             let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
-            // Whether the busy state was already ended below.
-            let mut idle = false;
-            let done = match mode {
-                Teardown::Archive => lifecycle.archive(&ctx),
-                Teardown::Delete => lifecycle.begin_delete(&ctx).and_then(|deletion| {
-                    // The listings no longer show the context. Show that
-                    // now; deleting the files can take long.
-                    let _ = tx.send(Event::Worker(WorkerDone {
-                        reload: true,
-                        finish_busy: true,
-                        ..WorkerDone::default()
-                    }));
-                    idle = true;
-                    lifecycle.finish_delete(deletion, || {})
-                }),
+            let deletion = match lifecycle.begin_delete(&ctx) {
+                Ok(deletion) => deletion,
+                Err(err) => return report_done(&tx, Some(err.to_string())),
             };
+            // The listings no longer show the context. Show that now;
+            // deleting the files can take long.
             let _ = tx.send(Event::Worker(WorkerDone {
-                // A second reload would move the cursor the user has
-                // moved since, and another operation may be busy by now.
-                reload: !idle,
-                finish_busy: !idle,
-                alert: done.err().map(|err| err.to_string()),
+                reload: true,
+                finish_busy: true,
+                ..WorkerDone::default()
+            }));
+            let deleted = lifecycle.finish_delete(deletion, || {});
+            // No reload and no end of the busy state: the user may have
+            // moved the cursor or started another operation since.
+            let _ = tx.send(Event::Worker(WorkerDone {
+                alert: deleted.err().map(|err| err.to_string()),
                 finished: true,
                 ..WorkerDone::default()
             }));
@@ -1866,11 +1870,6 @@ impl CtxTui {
         crate::git::kill_inflight();
         Ok(result)
     }
-}
-
-enum Teardown {
-    Archive,
-    Delete,
 }
 
 fn fetch_cell(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>, index: usize) -> CellValue {
@@ -2125,7 +2124,7 @@ mod tests {
         let mux = running(&env.cfg, Some("two"));
         let mut app = app(&env.cfg, mux.clone());
 
-        app.teardown_worker(ctx, Teardown::Archive);
+        app.archive_worker(ctx);
         app.drain_idle();
 
         assert_eq!(mux.calls(), [Call::Kill("one".to_string())]);
@@ -3483,7 +3482,7 @@ mod tests {
         let mux = running(&env.cfg, Some("one"));
         let mut app = app(&env.cfg, mux.clone());
 
-        app.teardown_worker(ctx, Teardown::Archive);
+        app.archive_worker(ctx);
         app.drain_idle();
 
         assert_eq!(
@@ -3501,7 +3500,7 @@ mod tests {
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
-        app.teardown_worker(ctx.clone(), Teardown::Archive);
+        app.archive_worker(ctx.clone());
         app.drain_idle();
 
         assert!(mux.calls().is_empty());
@@ -3519,7 +3518,7 @@ mod tests {
         let mut app = app(&env.cfg, running(&env.cfg, Some("one")));
 
         app.start_busy(Panel::Contexts);
-        app.teardown_worker(ctx, Teardown::Archive);
+        app.archive_worker(ctx);
         app.drain_idle();
 
         assert!(
