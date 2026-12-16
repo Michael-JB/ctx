@@ -47,6 +47,12 @@ pub struct Call<'a> {
     pub set_status: &'a dyn Fn(Option<&str>),
 }
 
+/// The command line that makes the builtin called `name` run one of its
+/// own commands with `args`.
+pub fn own_command(name: &str, args: &str) -> String {
+    format!("ctx builtin {name} {args}")
+}
+
 pub trait Builtin: Sync {
     /// The name that a layout refers to the builtin by.
     fn name(&self) -> &'static str;

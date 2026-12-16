@@ -56,7 +56,8 @@ impl Builtin for Claude {
         format!(
             "sh -c {}",
             quote(&format!(
-                "ctx builtin claude trust; {CLAUDE_ENV} CLAUDE_ENV_FILE={env_file} exec {command}"
+                "{}; {CLAUDE_ENV} CLAUDE_ENV_FILE={env_file} exec {command}",
+                super::own_command(self.name(), "trust")
             ))
         )
     }

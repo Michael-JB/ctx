@@ -206,6 +206,12 @@ pub fn builtins_used(node: &Node) -> Vec<&'static dyn Builtin> {
     used
 }
 
+/// The command line that lets the user pick a checkout and runs `command`
+/// in it.
+pub fn repo_scoped_command(command: &str) -> String {
+    format!("ctx internal in-repo -- {command}")
+}
+
 /// The panes a session in `place` runs for the layout.
 pub fn resolve_layout(node: &Node, launch: Launch, place: &Place) -> Panes {
     match node {
@@ -213,9 +219,7 @@ pub fn resolve_layout(node: &Node, launch: Launch, place: &Place) -> Panes {
             let command = match (&pane.builtin, &pane.command) {
                 (Some(builtin), _) => Some(builtin.command(pane.args.as_deref(), launch, place)),
                 // The pane runs the picker, and the picker runs the command.
-                (None, Some(command)) if pane.repo_scoped => {
-                    Some(format!("ctx internal in-repo -- {command}"))
-                }
+                (None, Some(command)) if pane.repo_scoped => Some(repo_scoped_command(command)),
                 (None, command) => command.clone(),
             };
             Panes::Pane(multiplexer::Pane {
