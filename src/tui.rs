@@ -1871,9 +1871,7 @@ enum Teardown {
 
 fn fetch_cell(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>, index: usize) -> CellValue {
     if index == 0 {
-        let state = checkout
-            .map(|checkout| status::git_state(status::Target { ctx, checkout }))
-            .unwrap_or_default();
+        let state = checkout.map(status::git_state).unwrap_or_default();
         return CellValue::plain(state);
     }
     let column = &cfg.status[index - 1];
