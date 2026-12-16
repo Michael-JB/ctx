@@ -7,9 +7,9 @@ long-lived clones of the same repository nestled in different tmux sessions to
 work in parallel. This worked well for me, but it wasn't exactly elegant. So
 here we are.
 
-`ctx` lets you manage repo-scoped work contexts: each context is a fresh full
-checkout on its own local branch, wrapped in a terminal multiplexer session
-with your panes already laid out.
+`ctx` lets you manage work contexts: each context is a directory of its own
+holding a fresh full checkout on its own local branch, wrapped in a terminal
+multiplexer session with your panes already laid out.
 
 
 Disclaimer: this is fully vibe-coded.
@@ -111,7 +111,7 @@ Configure `ctx` via `$XDG_CONFIG_HOME/ctx/config.toml`. All fields shown with
 their defaults.
 
 ```toml
-contexts_dir = "~/.local/share/ctx/contexts"  # where checkouts live
+contexts_dir = "~/.local/share/ctx/contexts"  # where contexts live, one directory each
 repos_dir = "~/.local/share/ctx/repos"        # internal storage for registered repos
 archive_dir = "~/.local/share/ctx/archive"    # where archived contexts go
 branch_prefix = ""                            # work branch prefix, e.g. "jane/"
@@ -128,7 +128,8 @@ prune_after_days = 30                         # archived contexts this old are p
 ```toml
 # The pane layout: a tree of panes and "row"/"column" splits ("row" = side
 # by side, "column" = stacked). A pane runs `command` or a `builtin`
-# (default: a shell) in the checkout; at most one pane may set `focus`.
+# (default: a shell) in the context's directory; at most one pane may set
+# `focus`.
 [layout]
 split = "row"
 
@@ -166,7 +167,7 @@ ctx new myrepo --set prompt="explore the flaky login test"
 ```
 
 Recreating the session later (`ctx open` after a kill or an unarchive)
-resumes the checkout's conversation via `claude --continue`.
+resumes the context's conversation via `claude --continue`.
 
 #### Instant picker
 
@@ -238,7 +239,7 @@ nerd-font glyphs (set `nerd_font = false` to fall back to plain Unicode).
 ```toml
 [[status]]
 name = "agent"
-builtin = "agent"          # .git/agent-status, hook-written by your agent
+builtin = "agent"          # <context>/.ctx/agent-status, hook-written by your agent
 ```
 
 You'll also need to configure your agent to write its status, e.g., for Claude
@@ -274,18 +275,6 @@ a skill. E.g., for Claude Code:
 
 ```sh
 mkdir -p ~/.claude/skills/ctx && ctx agent-docs > ~/.claude/skills/ctx/SKILL.md
-```
-
-### Environment variables
-
-Fresh checkouts don't carry untracked files like `.env`. All contexts of a
-repo share the parent directory `<contexts_dir>/<repo>/`; you could, for
-example, use a tool like [direnv](https://direnv.net) to export env vars in
-all of a repo's contexts from a single `.envrc` there:
-
-```sh
-echo 'export MY_SECRET=some-value' > <contexts_dir>/papaya-nvim/.envrc
-direnv allow <contexts_dir>/papaya-nvim
 ```
 
 ## Contributing

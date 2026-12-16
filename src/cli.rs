@@ -51,7 +51,7 @@ struct SessionArgs {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Create a context: fresh checkout of REPO on a new local branch.
+    /// Create a context holding a fresh checkout of REPO on a new local branch.
     ///
     /// NAME defaults to a random adjective-animal pair.
     New {
@@ -63,7 +63,7 @@ enum Commands {
         #[command(flatten)]
         session: SessionArgs,
     },
-    /// Create a scratch context: an empty directory with no repo, in the usual session.
+    /// Create a scratch context: one holding no repo, in the usual session.
     ///
     /// NAME defaults to a random adjective-animal pair.
     Scratch {
@@ -79,7 +79,7 @@ enum Commands {
         #[arg(long)]
         archived: bool,
     },
-    /// Delete contexts, archived or not: kill their sessions and remove the checkouts.
+    /// Delete contexts, archived or not: kill their sessions and remove their directories.
     Rm {
         #[arg(required = true)]
         names: Vec<String>,
@@ -87,7 +87,7 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Archive contexts: kill their sessions and move the checkouts aside.
+    /// Archive contexts: kill their sessions and move their directories aside.
     Archive {
         names: Vec<String>,
         /// Permanently delete all archived contexts.
@@ -193,13 +193,7 @@ fn create_and_open(
         None => contexts::random_name(&deps.cfg)?,
     };
     let ctx = contexts::create(&deps.cfg, repo, &name, base, None)?;
-    writeln!(
-        io.out,
-        "created {} at {} on {}",
-        ctx.qualified(),
-        ctx.path.display(),
-        contexts::current_branch(&ctx)
-    )?;
+    writeln!(io.out, "created {} at {}", ctx.name, ctx.path.display())?;
     if session.detach {
         deps.mux.create(&ctx, Some(&values))?;
     } else {
@@ -212,7 +206,7 @@ fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let mut ctx = contexts::find_any(&deps.cfg, name)?;
     if contexts::is_archived(&deps.cfg, &ctx) {
         ctx = contexts::unarchive_context(&deps.cfg, &ctx)?;
-        writeln!(io.out, "unarchived {}", ctx.qualified())?;
+        writeln!(io.out, "unarchived {}", ctx.name)?;
     }
     deps.mux.open(&ctx, None)?;
     Ok(())
@@ -223,7 +217,7 @@ fn all_status_cells(cfg: &Config, ctxs: &[contexts::Context]) -> Vec<Vec<String>
     std::thread::scope(|scope| {
         let handles: Vec<_> = ctxs
             .iter()
-            .map(|ctx| scope.spawn(move || status::status_cells(cfg, ctx)))
+            .map(|ctx| scope.spawn(move || status::status_cells(cfg, ctx, ctx.checkouts.first())))
             .collect();
         handles
             .into_iter()
@@ -269,13 +263,16 @@ fn cmd_list(deps: &Deps, io: &mut Io, archived: bool) -> Result<()> {
     {
         let mut row = vec![
             ctx.name.clone(),
-            ctx.repo.clone().unwrap_or_default(),
+            ctx.repos(),
             if archived {
                 contexts::archived_at(ctx)
                     .map(|at| dates::relative_time(at, SystemTime::now()))
                     .unwrap_or_default()
             } else {
-                contexts::current_branch(ctx)
+                ctx.checkouts
+                    .first()
+                    .map(|checkout| crate::checkout::current_branch(&checkout.path))
+                    .unwrap_or_default()
             },
         ];
         row.extend(cells);
@@ -321,17 +318,23 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
     if !force {
         let mut problems = Vec::new();
-        if contexts::is_dirty(&ctx)? {
-            problems.push("uncommitted changes".to_string());
-        }
-        let unpushed = contexts::unpushed_commits(&ctx)?;
-        if !unpushed.is_empty() {
-            problems.push(format!("{} unpushed commit(s)", unpushed.len()));
+        for checkout in &ctx.checkouts {
+            if crate::checkout::is_dirty(&checkout.path)? {
+                problems.push(format!("uncommitted changes in {}", checkout.repo));
+            }
+            let unpushed = crate::checkout::unpushed_commits(&checkout.path)?;
+            if !unpushed.is_empty() {
+                problems.push(format!(
+                    "{} unpushed commit(s) in {}",
+                    unpushed.len(),
+                    checkout.repo
+                ));
+            }
         }
         if !problems.is_empty() {
             return msg(format!(
                 "{} has {}; use --force to delete anyway",
-                ctx.qualified(),
+                ctx.name,
                 problems.join(" and ")
             ));
         }
@@ -342,7 +345,7 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
     // startup sweep finishes the removal.
     let removed = contexts::remove_context(&ctx);
     let echoed = match &removed {
-        Ok(()) => writeln!(io.out, "removed {}", ctx.qualified()),
+        Ok(()) => writeln!(io.out, "removed {}", ctx.name),
         Err(_) => Ok(()),
     };
     if deps.mux.exists(&ctx) {
@@ -384,7 +387,7 @@ fn archive_one(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     if deps.mux.exists(&ctx) {
         deps.mux.kill(&ctx)?;
     }
-    writeln!(io.out, "archived {}", ctx.qualified())?;
+    writeln!(io.out, "archived {}", ctx.name)?;
     Ok(())
 }
 
@@ -397,7 +400,7 @@ fn cmd_prune(deps: &Deps, io: &mut Io) -> Result<()> {
 fn cmd_unarchive(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let archived = contexts::find_archived(&deps.cfg, name)?;
     let ctx = contexts::unarchive_context(&deps.cfg, &archived)?;
-    writeln!(io.out, "unarchived {}", ctx.qualified())?;
+    writeln!(io.out, "unarchived {}", ctx.name)?;
     Ok(())
 }
 
@@ -408,12 +411,7 @@ fn cmd_rename(deps: &Deps, io: &mut Io, name: &str, new_name: &str) -> Result<()
     if deps.mux.exists(&ctx) {
         deps.mux.kill(&ctx)?;
     }
-    writeln!(
-        io.out,
-        "renamed {} to {}",
-        ctx.qualified(),
-        renamed.qualified()
-    )?;
+    writeln!(io.out, "renamed {} to {}", ctx.name, renamed.name)?;
     Ok(())
 }
 
@@ -638,11 +636,11 @@ mod tests {
         }
 
         fn exists(&self, ctx: &Context) -> bool {
-            self.state().running.contains(&ctx.qualified())
+            self.state().running.contains(&ctx.name.clone())
         }
 
         fn is_current(&self, ctx: &Context) -> bool {
-            self.state().current.as_deref() == Some(ctx.qualified().as_str())
+            self.state().current.as_deref() == Some(ctx.name.clone().as_str())
         }
 
         fn create(
@@ -651,7 +649,7 @@ mod tests {
             values: Option<&HashMap<String, String>>,
         ) -> std::result::Result<(), MultiplexerError> {
             let mut state = self.state();
-            state.created.push(ctx.qualified());
+            state.created.push(ctx.name.clone());
             state.values.push(values.cloned());
             Ok(())
         }
@@ -662,7 +660,7 @@ mod tests {
             values: Option<&HashMap<String, String>>,
         ) -> std::result::Result<(), MultiplexerError> {
             let mut state = self.state();
-            state.opened.push(ctx.qualified());
+            state.opened.push(ctx.name.clone());
             state.values.push(values.cloned());
             Ok(())
         }
@@ -670,7 +668,7 @@ mod tests {
         fn kill(&self, ctx: &Context) -> std::result::Result<(), MultiplexerError> {
             let mut state = self.state();
             state.path_present_at_kill = Some(ctx.path.exists());
-            state.killed.push(ctx.qualified());
+            state.killed.push(ctx.name.clone());
             Ok(())
         }
     }
@@ -784,7 +782,7 @@ mod tests {
         let run = invoke(&["new", "origin", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("created origin/feat"));
+        assert!(run.out.contains("created feat"));
     }
 
     #[test]
@@ -794,7 +792,7 @@ mod tests {
         let run = invoke(&["new", "origin"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("created origin/"));
+        assert!(run.out.contains("created "));
     }
 
     #[test]
@@ -803,7 +801,7 @@ mod tests {
 
         invoke(&["new", "origin", "feat"], &deps);
 
-        assert_eq!(mux.state().opened, ["origin/feat"]);
+        assert_eq!(mux.state().opened, ["feat"]);
     }
 
     #[test]
@@ -825,7 +823,7 @@ mod tests {
 
         assert_eq!(run.code, 0);
         let state = mux.state();
-        assert_eq!(state.created, ["origin/feat"]);
+        assert_eq!(state.created, ["feat"]);
         assert!(state.opened.is_empty());
         assert_eq!(state.values, [Some(HashMap::new())]);
     }
@@ -839,7 +837,7 @@ mod tests {
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created pad at"));
-        assert!(env.cfg.contexts_dir.join("@scratch/pad/.git").is_dir());
+        assert!(env.cfg.contexts_dir.join("pad/.ctx").is_dir());
         let state = mux.state();
         assert_eq!(state.opened, ["pad"]);
         assert_eq!(state.values, [Some(HashMap::new())]);
@@ -896,7 +894,7 @@ mod tests {
         let run = invoke(&["scratch", "feat"], &deps);
 
         assert_eq!(run.code, 1);
-        assert!(run.err.contains("already used by origin/feat"));
+        assert!(run.err.contains("is already used"));
     }
 
     #[test]
@@ -1004,7 +1002,7 @@ mod tests {
         let run = invoke(&["open", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert_eq!(mux.state().opened, ["origin/feat"]);
+        assert_eq!(mux.state().opened, ["feat"]);
     }
 
     #[test]
@@ -1015,8 +1013,8 @@ mod tests {
         let run = invoke(&["open", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("unarchived origin/feat"));
-        assert_eq!(mux.state().opened, ["origin/feat"]);
+        assert!(run.out.contains("unarchived feat"));
+        assert_eq!(mux.state().opened, ["feat"]);
         assert!(contexts::list_archived(&deps.cfg).is_empty());
         assert!(
             contexts::find_context(&deps.cfg, "feat")
@@ -1085,7 +1083,7 @@ mod tests {
     fn list_marks_dirty_contexts() {
         let (_env, deps, _mux) = registered();
         let ctx = create(&deps, "feat");
-        std::fs::write(ctx.path.join("scratch.txt"), "x\n").unwrap();
+        std::fs::write(ctx.checkouts[0].path.join("scratch.txt"), "x\n").unwrap();
 
         let run = invoke(&["list"], &deps);
 
@@ -1100,7 +1098,7 @@ mod tests {
         let run = invoke(&["rm", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("removed origin/feat"));
+        assert!(run.out.contains("removed feat"));
         assert!(!ctx.path.exists());
     }
 
@@ -1108,11 +1106,11 @@ mod tests {
     fn rm_kills_a_running_session() {
         let (_env, deps, mux) = registered();
         create(&deps, "feat");
-        mux.state().running.push("origin/feat".to_string());
+        mux.state().running.push("feat".to_string());
 
         invoke(&["rm", "feat"], &deps);
 
-        assert_eq!(mux.state().killed, ["origin/feat"]);
+        assert_eq!(mux.state().killed, ["feat"]);
     }
 
     #[test]
@@ -1122,8 +1120,8 @@ mod tests {
         let ctx = create(&deps, "feat");
         {
             let mut state = mux.state();
-            state.running.push("origin/feat".to_string());
-            state.current = Some("origin/feat".to_string());
+            state.running.push("feat".to_string());
+            state.current = Some("feat".to_string());
         }
 
         let run = invoke(&["rm", "feat"], &deps);
@@ -1131,7 +1129,7 @@ mod tests {
         assert_eq!(run.code, 0);
         assert!(!ctx.path.exists());
         let state = mux.state();
-        assert_eq!(state.killed, ["origin/feat"]);
+        assert_eq!(state.killed, ["feat"]);
         assert_eq!(state.path_present_at_kill, Some(false));
     }
 
@@ -1141,7 +1139,7 @@ mod tests {
 
         let (_env, deps, mux) = registered();
         let ctx = create(&deps, "feat");
-        mux.state().running.push("origin/feat".to_string());
+        mux.state().running.push("feat".to_string());
         // A read-only directory inside the checkout makes the delete fail
         // half-way: its contents cannot be unlinked.
         let locked = ctx.path.join("locked");
@@ -1156,7 +1154,7 @@ mod tests {
         std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_ne!(run.code, 0);
-        assert_eq!(mux.state().killed, ["origin/feat"]);
+        assert_eq!(mux.state().killed, ["feat"]);
     }
 
     #[test]
@@ -1174,7 +1172,7 @@ mod tests {
 
         let (_env, deps, mux) = registered();
         create(&deps, "feat");
-        mux.state().running.push("origin/feat".to_string());
+        mux.state().running.push("feat".to_string());
         let (mut out, mut err) = (BrokenPipe, Vec::new());
         let mut io = Io {
             out: &mut out,
@@ -1184,14 +1182,14 @@ mod tests {
         let result = remove_one(&deps, &mut io, "feat", false);
 
         assert!(result.is_err(), "the broken pipe must still surface");
-        assert_eq!(mux.state().killed, ["origin/feat"]);
+        assert_eq!(mux.state().killed, ["feat"]);
     }
 
     #[test]
     fn rm_refuses_unpushed_work() {
         let (_env, deps, _mux) = registered();
         let ctx = create(&deps, "feat");
-        commit_file(&ctx.path, "work.txt", "x\n");
+        commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
 
         let run = invoke(&["rm", "feat"], &deps);
 
@@ -1204,7 +1202,7 @@ mod tests {
     fn rm_force_overrides_the_guard() {
         let (_env, deps, _mux) = registered();
         let ctx = create(&deps, "feat");
-        commit_file(&ctx.path, "work.txt", "x\n");
+        commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
 
         let run = invoke(&["rm", "--force", "feat"], &deps);
 
@@ -1227,19 +1225,19 @@ mod tests {
     fn rm_archived_kills_a_lingering_session() {
         let (_env, deps, mux) = registered();
         contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
-        mux.state().running.push("origin/feat".to_string());
+        mux.state().running.push("feat".to_string());
 
         let run = invoke(&["rm", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert_eq!(mux.state().killed, ["origin/feat"]);
+        assert_eq!(mux.state().killed, ["feat"]);
     }
 
     #[test]
     fn rm_archived_refuses_unpushed_work() {
         let (_env, deps, _mux) = registered();
         let ctx = create(&deps, "feat");
-        commit_file(&ctx.path, "work.txt", "x\n");
+        commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
         contexts::archive_context(&deps.cfg, &ctx).unwrap();
 
         let run = invoke(&["rm", "feat"], &deps);
@@ -1263,13 +1261,13 @@ mod tests {
     fn archive_moves_the_context_and_kills_its_session() {
         let (_env, deps, mux) = registered();
         let ctx = create(&deps, "feat");
-        mux.state().running.push("origin/feat".to_string());
+        mux.state().running.push("feat".to_string());
 
         let run = invoke(&["archive", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("archived origin/feat"));
-        assert_eq!(mux.state().killed, ["origin/feat"]);
+        assert!(run.out.contains("archived feat"));
+        assert_eq!(mux.state().killed, ["feat"]);
         assert!(!ctx.path.exists());
         assert!(
             contexts::find_archived(&deps.cfg, "feat")
@@ -1361,7 +1359,7 @@ mod tests {
         let run = invoke(&["unarchive", "feat"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("unarchived origin/feat"));
+        assert!(run.out.contains("unarchived feat"));
         assert!(mux.state().opened.is_empty());
         assert!(
             contexts::find_context(&deps.cfg, "feat")
@@ -1386,16 +1384,21 @@ mod tests {
     fn rename_moves_the_context_and_kills_its_session() {
         let (_env, deps, mux) = registered();
         let ctx = create(&deps, "feat");
-        mux.state().running.push("origin/feat".to_string());
+        mux.state().running.push("feat".to_string());
 
         let run = invoke(&["rename", "feat", "better"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(run.out.contains("renamed origin/feat to origin/better"));
-        assert_eq!(mux.state().killed, ["origin/feat"]);
+        assert!(run.out.contains("renamed feat to better"));
+        assert_eq!(mux.state().killed, ["feat"]);
         assert!(!ctx.path.exists());
         assert_eq!(
-            contexts::current_branch(&contexts::find_context(&deps.cfg, "better").unwrap()),
+            crate::checkout::current_branch(
+                &contexts::find_context(&deps.cfg, "better")
+                    .unwrap()
+                    .checkouts[0]
+                    .path
+            ),
             "feat"
         );
     }
@@ -1406,8 +1409,8 @@ mod tests {
         let ctx = create(&deps, "feat");
         {
             let mut state = mux.state();
-            state.running.push("origin/feat".to_string());
-            state.current = Some("origin/feat".to_string());
+            state.running.push("feat".to_string());
+            state.current = Some("feat".to_string());
         }
 
         let run = invoke(&["rename", "feat", "better"], &deps);
@@ -1438,7 +1441,7 @@ mod tests {
         let run = invoke(&["rename", "feat", "other"], &deps);
 
         assert_eq!(run.code, 1);
-        assert!(run.err.contains("already used by origin/other"));
+        assert!(run.err.contains("is already used"));
         assert!(ctx.path.exists());
     }
 

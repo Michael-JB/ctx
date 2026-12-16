@@ -4,7 +4,7 @@
 terminal multiplexer (tmux, zellij), and the agent system (Claude, Codex,
 OpenCode, ...) feeding statuses. Provider specifics live only behind their
 interface (the forge derived from a repo's remote, the config-selected
-`multiplexer` backend, and the `.git/agent-status` file contract.
+`multiplexer` backend, and the `.ctx/agent-status` file contract.
 
 # Commits
 

@@ -4,51 +4,54 @@ use std::time::SystemTime;
 use crate::checkout;
 use crate::config::Config;
 use crate::errors::{CtxError, Result, msg};
-use crate::git::{git_quiet, new_command};
+use crate::git::new_command;
 use crate::repos;
 
-// Repo names keep to the forges' alphabet, which has no `@`, so no repo
-// can share the directory.
-const SCRATCH_DIR: &str = "@scratch";
+// A directory containing this is a context. ctx stores its state here.
+const META_DIR: &str = ".ctx";
 
-fn repo_dir(repo: Option<&str>) -> &str {
-    repo.unwrap_or(SCRATCH_DIR)
-}
-
+/// A full clone of a registered repo, inside a context.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Context {
-    /// None for a scratch context.
-    pub repo: Option<String>,
-    pub name: String,
+pub struct Checkout {
+    pub repo: String,
     pub path: PathBuf,
 }
 
-impl Context {
-    pub fn qualified(&self) -> String {
-        match &self.repo {
-            Some(repo) => format!("{repo}/{}", self.name),
-            None => self.name.clone(),
-        }
-    }
+/// A named directory with zero or more checkouts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Context {
+    pub name: String,
+    pub path: PathBuf,
+    pub checkouts: Vec<Checkout>,
+}
 
-    /// How a name-conflict message refers to the context holding the name.
-    pub fn name_holder(&self, archived: bool) -> String {
-        match (&self.repo, archived) {
-            (Some(_), false) => self.qualified(),
-            (Some(_), true) => format!("archived {}", self.qualified()),
-            (None, false) => "a scratch context".to_string(),
-            (None, true) => "an archived scratch context".to_string(),
-        }
+impl Context {
+    /// The repos checked out here, for display.
+    pub fn repos(&self) -> String {
+        self.checkouts
+            .iter()
+            .map(|checkout| checkout.repo.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
-// Checkouts are renamed to this suffix before removal, so an interrupted
+// Directories are renamed to this suffix before removal, so an interrupted
 // delete leaves a marked corpse rather than a live-looking, half-gutted
 // context. `sweep_deleting` finishes such leftovers.
 const DELETING_SUFFIX: &str = ".deleting";
 
-pub fn context_path(cfg: &Config, repo: Option<&str>, name: &str) -> PathBuf {
-    cfg.contexts_dir.join(repo_dir(repo)).join(name)
+pub fn context_path(cfg: &Config, name: &str) -> PathBuf {
+    cfg.contexts_dir.join(name)
+}
+
+pub fn meta_dir(root: &Path) -> PathBuf {
+    root.join(META_DIR)
+}
+
+/// The root directory of the context that contains `from`, if any.
+pub fn find_root(from: &Path) -> Option<&Path> {
+    from.ancestors().find(|dir| meta_dir(dir).is_dir())
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -58,7 +61,7 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 }
 
 fn touched_marker(ctx: &Context) -> PathBuf {
-    ctx.path.join(".git").join("ctx-touched")
+    meta_dir(&ctx.path).join("touched")
 }
 
 /// Record the context being brought into play, by creation or by opening;
@@ -88,7 +91,7 @@ pub fn backdate_touch(ctx: &Context, ago: std::time::Duration) {
 }
 
 fn archived_marker(ctx: &Context) -> PathBuf {
-    ctx.path.join(".git").join("ctx-archived")
+    meta_dir(&ctx.path).join("archived")
 }
 
 /// Record the context being archived; the marker's mtime is the timestamp.
@@ -110,11 +113,11 @@ pub fn backdate_archived(ctx: &Context, ago: std::time::Duration) {
     file.set_modified(SystemTime::now() - ago).unwrap();
 }
 
-/// Whether a directory is a full clone, the only thing a context can be.
+/// Whether a directory is a full clone. Only full clones are checkouts.
 ///
 /// A `.git` directory means a full clone. A `.git` file marks a linked
-/// worktree (e.g. one an agent created next to a context); those are not
-/// contexts and nothing downstream can handle them.
+/// worktree (e.g. one an agent created next to a checkout); those are not
+/// checkouts and nothing downstream can handle them.
 fn is_clone(path: &Path) -> bool {
     path.join(".git").is_dir()
 }
@@ -128,47 +131,40 @@ fn sorted_dirs(root: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// Contexts under a <root>/<repo>/<name> tree, latest `recency` first,
-/// then by repo and name; scratch contexts, having no repo, lead a tie.
+fn dir_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The context at `path`, with the clones found in it, sorted by repo.
+fn load(path: &Path) -> Context {
+    let checkouts = sorted_dirs(path)
+        .into_iter()
+        .filter(|dir| is_clone(dir))
+        .map(|dir| Checkout {
+            repo: dir_name(&dir),
+            path: dir,
+        })
+        .collect();
+    Context {
+        name: dir_name(path),
+        path: path.to_path_buf(),
+        checkouts,
+    }
+}
+
+/// Contexts directly under `root`, sorted by `recency` (latest first),
+/// then by name.
 fn scan(root: &Path, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
-    if !root.is_dir() {
-        return Vec::new();
-    }
-    let mut found = Vec::new();
-    for repo_dir in sorted_dirs(root) {
-        if !repo_dir.is_dir() {
-            continue;
-        }
-        let dir_name = repo_dir
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let repo = (dir_name != SCRATCH_DIR).then_some(dir_name);
-        for ctx_dir in sorted_dirs(&repo_dir) {
-            let name = ctx_dir
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            if name.ends_with(DELETING_SUFFIX) {
-                continue;
-            }
-            if is_clone(&ctx_dir) {
-                found.push(Context {
-                    repo: repo.clone(),
-                    name,
-                    path: ctx_dir,
-                });
-            }
-        }
-    }
-    let mut keyed: Vec<(Option<SystemTime>, Context)> =
-        found.into_iter().map(|ctx| (recency(&ctx), ctx)).collect();
-    keyed.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| (&a.1.repo, &a.1.name).cmp(&(&b.1.repo, &b.1.name)))
-    });
+    let mut keyed: Vec<(Option<SystemTime>, Context)> = sorted_dirs(root)
+        .into_iter()
+        .filter(|dir| meta_dir(dir).is_dir() && !dir_name(dir).ends_with(DELETING_SUFFIX))
+        .map(|dir| load(&dir))
+        .map(|ctx| (recency(&ctx), ctx))
+        .collect();
+    keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
     keyed.into_iter().map(|(_, ctx)| ctx).collect()
 }
 
@@ -215,21 +211,17 @@ pub fn find_context(cfg: &Config, name: &str) -> Result<Context> {
 /// unrestorable, so the two pools compete for the same names. Names that
 /// slug alike compete too, since the slug is what goes on disk.
 fn check_name_free(cfg: &Config, name: &str, exclude: Option<&Path>) -> Result<()> {
-    for ctx in list_contexts(cfg) {
-        if same_name(&ctx.name, name) && Some(ctx.path.as_path()) != exclude {
-            return msg(format!(
-                "context name '{name}' is already used by {}",
-                ctx.name_holder(false)
-            ));
-        }
+    let taken = |ctxs: Vec<Context>| {
+        ctxs.iter()
+            .any(|ctx| same_name(&ctx.name, name) && Some(ctx.path.as_path()) != exclude)
+    };
+    if taken(list_contexts(cfg)) {
+        return msg(format!("context name '{name}' is already used"));
     }
-    for ctx in list_archived(cfg) {
-        if same_name(&ctx.name, name) && Some(ctx.path.as_path()) != exclude {
-            return msg(format!(
-                "context name '{name}' is already used by {}",
-                ctx.name_holder(true)
-            ));
-        }
+    if taken(list_archived(cfg)) {
+        return msg(format!(
+            "context name '{name}' is already used by an archived context"
+        ));
     }
     Ok(())
 }
@@ -336,36 +328,11 @@ fn random_name_from(cfg: &Config, adjectives: &[&str], animals: &[&str]) -> Resu
 /// Test shorthand for `create` on a repo, with no refresh under way.
 #[cfg(test)]
 pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) -> Result<Context> {
-    create_context_with(cfg, repo, name, base, None)
+    create(cfg, Some(repo), name, base, None)
 }
 
-/// Check out `repo` as a new context. `refresh` is as for `checkout::clone`.
-fn create_context_with(
-    cfg: &Config,
-    repo: &str,
-    name: &str,
-    base: Option<&str>,
-    refresh: Option<&repos::Refresh>,
-) -> Result<Context> {
-    if !repos::repo_path(cfg, repo).exists() {
-        return msg(format!(
-            "repo '{repo}' is not registered (ctx repo add <url>)"
-        ));
-    }
-    let (name, branch) = check_new_name(cfg, name, None)?;
-    let path = context_path(cfg, Some(repo), &name);
-    checkout::clone(cfg, repo, &path, &branch, base, refresh)?;
-    let ctx = Context {
-        repo: Some(repo.to_string()),
-        name,
-        path,
-    };
-    touch(&ctx);
-    Ok(ctx)
-}
-
-/// Create a context of either kind: a checkout of `repo`, or a scratch
-/// context when there is none. A scratch context has nothing to base on.
+/// Create a context holding a checkout of `repo`, or none. `refresh` is as
+/// for `checkout::clone`.
 pub fn create(
     cfg: &Config,
     repo: Option<&str>,
@@ -374,51 +341,50 @@ pub fn create(
     refresh: Option<&repos::Refresh>,
 ) -> Result<Context> {
     match (repo, base) {
-        (Some(repo), base) => create_context_with(cfg, repo, name, base, refresh),
-        (None, None) => create_scratch(cfg, name),
-        (None, Some(base)) => msg(format!(
-            "a scratch context has no branch '{base}' to base on"
-        )),
-    }
-}
-
-/// Create a scratch context: an empty git repo with no remote.
-///
-/// The `.git` directory is what makes it a context: the listing, the touch
-/// markers and the agent status all live there. It stays on git's default
-/// branch so a project started here pushes like any new repo.
-pub fn create_scratch(cfg: &Config, name: &str) -> Result<Context> {
-    let (name, _) = check_new_name(cfg, name, None)?;
-    let path = context_path(cfg, None, &name);
-    // Unlike a clone, `git init` would quietly adopt whatever is there,
-    // following a symlink to do so.
-    let existing = path.symlink_metadata().ok();
-    let empty_dir =
-        existing.as_ref().is_some_and(|meta| meta.is_dir()) && path.read_dir()?.next().is_none();
-    if existing.is_some() && !empty_dir {
-        return msg(format!("'{}' already exists", path.display()));
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let ctx = Context {
-        repo: None,
-        name,
-        path: path.clone(),
-    };
-    if let Err(err) = git_quiet(&["init", &path.to_string_lossy()], None) {
-        // A directory that predates the init is not ours to delete.
-        if existing.is_none() {
-            let _ = std::fs::remove_dir_all(&path);
+        (Some(repo), _) if !repos::repo_path(cfg, repo).exists() => {
+            return msg(format!(
+                "repo '{repo}' is not registered (ctx repo add <url>)"
+            ));
         }
-        return Err(err.into());
+        (None, Some(base)) => {
+            return msg(format!(
+                "a context without a repo has no branch '{base}' to base on"
+            ));
+        }
+        _ => {}
     }
+    let (name, branch) = check_new_name(cfg, name, None)?;
+    let path = context_path(cfg, &name);
+    std::fs::create_dir_all(&cfg.contexts_dir)?;
+    // If the path exists already, fail. Do not reuse it, and do not delete
+    // it on failure.
+    if let Err(err) = std::fs::create_dir(&path) {
+        return match err.kind() {
+            std::io::ErrorKind::AlreadyExists => {
+                msg(format!("'{}' already exists", path.display()))
+            }
+            _ => Err(err.into()),
+        };
+    }
+    let fill = || -> Result<()> {
+        std::fs::create_dir(meta_dir(&path))?;
+        if let Some(repo) = repo {
+            checkout::clone(cfg, repo, &path.join(repo), &branch, base, refresh)?;
+        }
+        Ok(())
+    };
+    if let Err(err) = fill() {
+        // Remove a partial context so the name is free for a retry.
+        let _ = std::fs::remove_dir_all(&path);
+        return Err(err);
+    }
+    let ctx = load(&path);
     touch(&ctx);
     Ok(ctx)
 }
 
-pub fn archive_path(cfg: &Config, repo: Option<&str>, name: &str) -> PathBuf {
-    cfg.archive_dir.join(repo_dir(repo)).join(name)
+pub fn archive_path(cfg: &Config, name: &str) -> PathBuf {
+    cfg.archive_dir.join(name)
 }
 
 /// All archived contexts, most recently archived first.
@@ -473,39 +439,27 @@ fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Move a context's checkout into the archive.
+/// Move a context into the archive.
 pub fn archive_context(cfg: &Config, ctx: &Context) -> Result<Context> {
     check_name_free(cfg, &ctx.name, Some(&ctx.path))?;
-    let dest = archive_path(cfg, ctx.repo.as_deref(), &ctx.name);
+    let dest = archive_path(cfg, &ctx.name);
     if dest.exists() {
-        return msg(format!("'{}' is already archived", ctx.qualified()));
+        return msg(format!("'{}' is already archived", ctx.name));
     }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    std::fs::create_dir_all(&cfg.archive_dir)?;
     move_dir(&ctx.path, &dest)?;
-    let archived = Context {
-        repo: ctx.repo.clone(),
-        name: ctx.name.clone(),
-        path: dest,
-    };
+    let archived = load(&dest);
     mark_archived(&archived);
     Ok(archived)
 }
 
-/// Move an archived checkout back among the live contexts.
+/// Move an archived context back to the live contexts.
 pub fn unarchive_context(cfg: &Config, ctx: &Context) -> Result<Context> {
     check_name_free(cfg, &ctx.name, Some(&ctx.path))?;
-    let dest = context_path(cfg, ctx.repo.as_deref(), &ctx.name);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+    let dest = context_path(cfg, &ctx.name);
+    std::fs::create_dir_all(&cfg.contexts_dir)?;
     move_dir(&ctx.path, &dest)?;
-    let restored = Context {
-        repo: ctx.repo.clone(),
-        name: ctx.name.clone(),
-        path: dest,
-    };
+    let restored = load(&dest);
     // Only archived contexts carry a stamp.
     let _ = std::fs::remove_file(archived_marker(&restored));
     Ok(restored)
@@ -517,38 +471,20 @@ pub fn unarchive_context(cfg: &Config, ctx: &Context) -> Result<Context> {
 /// have been created as such.
 pub fn rename_context(cfg: &Config, ctx: &Context, name: &str) -> Result<Context> {
     if slug(name) == ctx.name {
-        return msg(format!("'{}' already has that name", ctx.qualified()));
+        return msg(format!("'{}' already has that name", ctx.name));
     }
     let (name, _) = check_new_name(cfg, name, Some(&ctx.path))?;
     // Same parent directory, so a plain rename; it must not replace a
-    // (non-clone) directory already there, as renaming onto an empty one would.
+    // directory already there, as renaming onto an empty one would.
     let dest = ctx.path.with_file_name(&name);
     if dest.exists() {
         return msg(format!("'{}' already exists", dest.display()));
     }
     std::fs::rename(&ctx.path, &dest)?;
-    // Agents key their per-checkout state by the live path, archived or not.
-    crate::builtins::checkout_moved(
-        &context_path(cfg, ctx.repo.as_deref(), &ctx.name),
-        &context_path(cfg, ctx.repo.as_deref(), &name),
-    );
-    Ok(Context {
-        repo: ctx.repo.clone(),
-        name,
-        path: dest,
-    })
-}
-
-pub fn current_branch(ctx: &Context) -> String {
-    checkout::current_branch(&ctx.path)
-}
-
-pub fn is_dirty(ctx: &Context) -> Result<bool> {
-    checkout::is_dirty(&ctx.path)
-}
-
-pub fn unpushed_commits(ctx: &Context) -> Result<Vec<String>> {
-    checkout::unpushed_commits(&ctx.path)
+    // Agents key their per-directory state by the context's live path, also
+    // while the context is archived.
+    crate::builtins::directory_moved(&context_path(cfg, &ctx.name), &context_path(cfg, &name));
+    Ok(load(&dest))
 }
 
 /// Take a context off its name with one rename; the returned corpse is
@@ -579,17 +515,9 @@ pub fn remove_context(ctx: &Context) -> Result<()> {
 /// Finish removals that a crash or kill interrupted mid-delete.
 pub fn sweep_deleting(cfg: &Config) {
     for root in [&cfg.contexts_dir, &cfg.archive_dir] {
-        if !root.is_dir() {
-            continue;
-        }
-        for repo_dir in sorted_dirs(root) {
-            if !repo_dir.is_dir() {
-                continue;
-            }
-            for entry in sorted_dirs(&repo_dir) {
-                if entry.to_string_lossy().ends_with(DELETING_SUFFIX) && entry.is_dir() {
-                    let _ = std::fs::remove_dir_all(&entry);
-                }
+        for entry in sorted_dirs(root) {
+            if dir_name(&entry).ends_with(DELETING_SUFFIX) && entry.is_dir() {
+                let _ = std::fs::remove_dir_all(&entry);
             }
         }
     }
@@ -650,14 +578,23 @@ mod tests {
         create_context(&env.cfg, repo, name, None).unwrap()
     }
 
+    /// The context's only checkout.
+    fn co(ctx: &Context) -> &Path {
+        let [checkout] = ctx.checkouts.as_slice() else {
+            panic!("{} holds {} checkouts", ctx.name, ctx.checkouts.len());
+        };
+        &checkout.path
+    }
+
     #[test]
     fn create_checks_out_the_repo() {
         let (env, _origin) = registered();
 
         let ctx = create(&env, "origin", "feat");
 
-        assert_eq!(ctx.path, env.cfg.contexts_dir.join("origin").join("feat"));
-        assert!(ctx.path.join("README.md").exists());
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("feat"));
+        assert_eq!(co(&ctx), ctx.path.join("origin"));
+        assert!(co(&ctx).join("README.md").exists());
     }
 
     #[test]
@@ -666,7 +603,7 @@ mod tests {
 
         let ctx = create(&env, "origin", "feat");
 
-        assert_eq!(current_branch(&ctx), "feat");
+        assert_eq!(checkout::current_branch(co(&ctx)), "feat");
     }
 
     #[test]
@@ -677,10 +614,10 @@ mod tests {
 
         let ctx = create(&env, "origin", "main");
 
-        assert_eq!(current_branch(&ctx), "main");
+        assert_eq!(checkout::current_branch(co(&ctx)), "main");
         // No second branch was forked; the existing one is all there is.
         assert_eq!(
-            git(&["branch", "--format=%(refname:short)"], &ctx.path),
+            git(&["branch", "--format=%(refname:short)"], co(&ctx)),
             "main"
         );
     }
@@ -692,7 +629,7 @@ mod tests {
 
         let ctx = create(&env, "origin", "feat");
 
-        assert_eq!(current_branch(&ctx), "mb/feat");
+        assert_eq!(checkout::current_branch(co(&ctx)), "mb/feat");
     }
 
     #[test]
@@ -702,11 +639,8 @@ mod tests {
         let ctx = create(&env, "origin", " two \t words ");
 
         assert_eq!(ctx.name, "two-words");
-        assert_eq!(
-            ctx.path,
-            env.cfg.contexts_dir.join("origin").join("two-words")
-        );
-        assert_eq!(current_branch(&ctx), "two-words");
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("two-words"));
+        assert_eq!(checkout::current_branch(co(&ctx)), "two-words");
         // The name as typed still resolves the context.
         assert_eq!(find_context(&env.cfg, "two words").unwrap(), ctx);
         assert_eq!(find_any(&env.cfg, "two words").unwrap(), ctx);
@@ -720,10 +654,7 @@ mod tests {
         let err = create_context(&env.cfg, "origin", "two words", None).expect_err("must reject");
 
         // The refusal names the context as asked for, not its slug.
-        assert!(
-            err.to_string()
-                .contains("'two words' is already used by origin/two-words")
-        );
+        assert!(err.to_string().contains("'two words' is already used"));
     }
 
     /// A context whose directory predates slugged names.
@@ -731,11 +662,7 @@ mod tests {
         let ctx = create(env, repo, "legacy-stand-in");
         let path = ctx.path.with_file_name(name);
         std::fs::rename(&ctx.path, &path).unwrap();
-        Context {
-            name: name.to_string(),
-            path,
-            ..ctx
-        }
+        load(&path)
     }
 
     #[test]
@@ -765,19 +692,13 @@ mod tests {
         let (env, _origin) = registered();
         create(&env, "origin", "two-words");
         let stale = archive_context(&env.cfg, &create(&env, "origin", "old")).unwrap();
-        let cold = Context {
-            name: "two words".to_string(),
-            path: stale.path.with_file_name("two words"),
-            ..stale
-        };
-        std::fs::rename(&stale.path, &cold.path).unwrap();
+        let path = stale.path.with_file_name("two words");
+        std::fs::rename(&stale.path, &path).unwrap();
+        let cold = load(&path);
 
         let err = unarchive_context(&env.cfg, &cold).expect_err("must reject");
 
-        assert!(
-            err.to_string()
-                .contains("'two words' is already used by origin/two-words")
-        );
+        assert!(err.to_string().contains("'two words' is already used"));
     }
 
     #[test]
@@ -787,7 +708,7 @@ mod tests {
 
         let err = create_context(&env.cfg, "origin", "two-words", None).expect_err("must reject");
 
-        assert!(err.to_string().contains("already used by origin/two words"));
+        assert!(err.to_string().contains("is already used"));
         // Renaming to the same words slugs the directory.
         let renamed = rename_context(&env.cfg, &legacy, "two words").unwrap();
         assert_eq!(renamed.path, legacy.path.with_file_name("two-words"));
@@ -808,7 +729,7 @@ mod tests {
         let ctx = create(&env, "origin", "feat");
 
         assert_eq!(
-            std::fs::read_to_string(ctx.path.join("data.bin")).unwrap(),
+            std::fs::read_to_string(co(&ctx).join("data.bin")).unwrap(),
             "payload\n"
         );
     }
@@ -829,20 +750,21 @@ mod tests {
         let result = create_context(&env.cfg, "origin", "feat", Some("main"));
 
         assert!(matches!(result, Err(CtxError::Git(_))));
-        assert!(!env.cfg.contexts_dir.join("origin").join("feat").exists());
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
     }
 
     #[test]
-    fn failed_clone_spares_a_preexisting_directory() {
+    fn create_refuses_a_directory_in_the_way() {
         let (env, _origin) = registered();
-        let path = env.cfg.contexts_dir.join("origin").join("feat");
+        let path = context_path(&env.cfg, "feat");
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("keep.txt"), "x\n").unwrap();
 
-        let result = create_context(&env.cfg, "origin", "feat", None);
+        let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
 
-        assert!(matches!(result, Err(CtxError::Git(_))));
+        assert!(err.to_string().contains("already exists"));
         assert!(path.join("keep.txt").exists());
+        assert!(!meta_dir(&path).exists());
     }
 
     #[test]
@@ -893,7 +815,7 @@ mod tests {
         let ctx = create(&env, "origin", "feat");
 
         assert_eq!(
-            git(&["remote", "get-url", "origin"], &ctx.path),
+            git(&["remote", "get-url", "origin"], co(&ctx)),
             origin.to_string_lossy()
         );
     }
@@ -905,7 +827,7 @@ mod tests {
 
         let ctx = create(&env, "origin", "feat");
 
-        assert!(ctx.path.join("new.txt").exists());
+        assert!(co(&ctx).join("new.txt").exists());
     }
 
     #[test]
@@ -915,9 +837,9 @@ mod tests {
         let refresh = repos::Refresh::default();
         refresh.finish(Ok(()));
 
-        let ctx = create_context_with(&env.cfg, "origin", "feat", None, Some(&refresh)).unwrap();
+        let ctx = super::create(&env.cfg, Some("origin"), "feat", None, Some(&refresh)).unwrap();
 
-        assert!(!ctx.path.join("new.txt").exists());
+        assert!(!co(&ctx).join("new.txt").exists());
     }
 
     #[test]
@@ -926,11 +848,11 @@ mod tests {
         let refresh = repos::Refresh::default();
         refresh.finish(msg("boom"));
 
-        let err = create_context_with(&env.cfg, "origin", "feat", None, Some(&refresh))
+        let err = super::create(&env.cfg, Some("origin"), "feat", None, Some(&refresh))
             .expect_err("a failed refresh must fail the create");
 
         assert_eq!(err.to_string(), "boom");
-        assert!(!context_path(&env.cfg, Some("origin"), "feat").exists());
+        assert!(!context_path(&env.cfg, "feat").exists());
     }
 
     #[test]
@@ -941,8 +863,8 @@ mod tests {
 
         let ctx = create_context(&env.cfg, "origin", "feat", Some("other")).unwrap();
 
-        assert_eq!(current_branch(&ctx), "feat");
-        assert!(!ctx.path.join("on-main.txt").exists());
+        assert_eq!(checkout::current_branch(co(&ctx)), "feat");
+        assert!(!co(&ctx).join("on-main.txt").exists());
     }
 
     #[test]
@@ -963,7 +885,7 @@ mod tests {
 
         let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
 
-        assert!(err.to_string().contains("already used by origin/feat"));
+        assert!(err.to_string().contains("is already used"));
     }
 
     #[test]
@@ -983,7 +905,7 @@ mod tests {
 
         let ctx = create(&env, "empty", "feat");
 
-        assert_eq!(current_branch(&ctx), "feat");
+        assert_eq!(checkout::current_branch(co(&ctx)), "feat");
         // Listing must not choke on the missing reflog/index of an unborn branch.
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
     }
@@ -1021,49 +943,31 @@ mod tests {
     }
 
     #[test]
-    fn create_scratch_makes_an_empty_repo_without_a_remote() {
+    fn create_without_a_repo_makes_a_directory_holding_no_checkout() {
         let env = test_env();
 
-        let ctx = create_scratch(&env.cfg, "pad").unwrap();
+        let ctx = super::create(&env.cfg, None, "pad", None, None).unwrap();
 
-        assert_eq!(ctx.repo, None);
-        assert_eq!(ctx.path, env.cfg.contexts_dir.join("@scratch").join("pad"));
-        assert_eq!(current_branch(&ctx), "main");
-        assert_eq!(git(&["remote"], &ctx.path), "");
-        assert_eq!(git(&["status", "--porcelain"], &ctx.path), "");
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("pad"));
+        assert!(ctx.checkouts.is_empty());
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
     }
 
     #[test]
-    fn create_scratch_shares_the_name_pool() {
+    fn contexts_share_one_name_pool_with_or_without_a_repo() {
         let (env, _origin) = registered();
         create(&env, "origin", "feat");
 
-        let err = create_scratch(&env.cfg, "feat").expect_err("must reject");
-        assert!(err.to_string().contains("already used by origin/feat"));
+        let err = super::create(&env.cfg, None, "feat", None, None).expect_err("must reject");
+        assert!(err.to_string().contains("is already used"));
 
-        create_scratch(&env.cfg, "pad").unwrap();
+        super::create(&env.cfg, None, "pad", None, None).unwrap();
         let err = create_context(&env.cfg, "origin", "pad", None).expect_err("must reject");
-        assert!(
-            err.to_string()
-                .contains("already used by a scratch context")
-        );
+        assert!(err.to_string().contains("is already used"));
     }
 
     #[test]
-    fn create_scratch_fills_an_empty_directory_left_behind() {
-        let env = test_env();
-        let path = context_path(&env.cfg, None, "pad");
-        std::fs::create_dir_all(&path).unwrap();
-
-        let ctx = create_scratch(&env.cfg, "pad").unwrap();
-
-        assert_eq!(ctx.path, path);
-        assert_eq!(list_contexts(&env.cfg), vec![ctx]);
-    }
-
-    #[test]
-    fn create_rejects_a_base_for_a_scratch_context() {
+    fn create_rejects_a_base_without_a_repo() {
         let env = test_env();
 
         let err =
@@ -1074,56 +978,32 @@ mod tests {
     }
 
     #[test]
-    fn create_scratch_refuses_a_directory_in_the_way() {
+    fn create_refuses_a_file_in_the_way() {
         let env = test_env();
-        let path = context_path(&env.cfg, None, "pad");
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("notes.txt"), "keep").unwrap();
-
-        let err = create_scratch(&env.cfg, "pad").expect_err("must reject");
-
-        assert!(err.to_string().contains("already exists"));
-        assert!(path.join("notes.txt").exists());
-        assert!(!path.join(".git").exists());
-    }
-
-    #[test]
-    fn create_scratch_refuses_a_file_in_the_way() {
-        let env = test_env();
-        let path = context_path(&env.cfg, None, "pad");
+        let path = context_path(&env.cfg, "pad");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "keep").unwrap();
 
-        let err = create_scratch(&env.cfg, "pad").expect_err("must reject");
+        let err = super::create(&env.cfg, None, "pad", None, None).expect_err("must reject");
 
         assert!(err.to_string().contains("already exists"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
     }
 
     #[test]
-    fn create_scratch_refuses_a_symlink_in_the_way() {
+    fn create_refuses_a_symlink_in_the_way() {
         let env = test_env();
-        let path = context_path(&env.cfg, None, "pad");
-        let target = env.cfg.contexts_dir.join("elsewhere");
+        let path = context_path(&env.cfg, "pad");
+        let target = env.root().join("elsewhere");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
 
-        let err = create_scratch(&env.cfg, "pad").expect_err("must reject");
+        let err = super::create(&env.cfg, None, "pad", None, None).expect_err("must reject");
 
         assert!(err.to_string().contains("already exists"));
         assert!(path.is_symlink());
-        assert!(!target.join(".git").exists());
-    }
-
-    #[test]
-    fn create_scratch_rejects_bad_names() {
-        let env = test_env();
-
-        let err = create_scratch(&env.cfg, "a/b").expect_err("must reject");
-
-        assert!(err.to_string().contains("single path component"));
-        assert!(!env.cfg.contexts_dir.join("@scratch").exists());
+        assert!(!meta_dir(&target).exists());
     }
 
     #[test]
@@ -1136,32 +1016,34 @@ mod tests {
     }
 
     #[test]
-    fn list_contexts_ignores_agent_created_worktrees() {
+    fn a_context_ignores_agent_created_worktrees() {
         // A `git worktree add` from inside a checkout lands a sibling
-        // directory whose `.git` is a file, not a clone; it is not a context.
+        // directory whose `.git` is a file, not a clone; it is not a checkout.
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "task");
-        let phantom = env.cfg.contexts_dir.join("origin").join("phantom");
-        git(&["worktree", "add", &phantom.to_string_lossy()], &ctx.path);
+        let phantom = ctx.path.join("phantom");
+        git(&["worktree", "add", &phantom.to_string_lossy()], co(&ctx));
 
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
     }
 
     #[test]
-    fn list_contexts_reads_the_scratch_directory_as_no_repo() {
-        let env = test_env();
-        let path = context_path(&env.cfg, None, "pad");
-        assert_eq!(path, env.cfg.contexts_dir.join("@scratch").join("pad"));
-        std::fs::create_dir_all(path.join(".git")).unwrap();
+    fn list_contexts_skips_directories_that_are_not_contexts() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "feat");
+        std::fs::create_dir_all(env.cfg.contexts_dir.join("stray").join("sub")).unwrap();
 
-        assert_eq!(
-            list_contexts(&env.cfg),
-            vec![Context {
-                repo: None,
-                name: "pad".to_string(),
-                path,
-            }]
-        );
+        assert_eq!(list_contexts(&env.cfg), vec![ctx]);
+    }
+
+    #[test]
+    fn find_root_resolves_from_anywhere_inside_a_context() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "feat");
+
+        assert_eq!(find_root(&ctx.path), Some(ctx.path.as_path()));
+        assert_eq!(find_root(&co(&ctx).join(".git")), Some(ctx.path.as_path()));
+        assert_eq!(find_root(&env.cfg.contexts_dir), None);
     }
 
     fn set_mtime(path: &Path, when: u64) {
@@ -1194,22 +1076,6 @@ mod tests {
         touch(&older);
 
         assert_eq!(list_contexts(&env.cfg), vec![older, a, b, newer]);
-    }
-
-    #[test]
-    fn list_contexts_breaks_ties_by_repo_then_name() {
-        let (env, _origin) = registered();
-        let other = env.make_origin("other", false);
-        repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
-        // Names are unique across repos; "a" sorts first by name alone.
-        let origin_z = create(&env, "origin", "z");
-        let other_a = create(&env, "other", "a");
-        let origin_m = create(&env, "origin", "m");
-        for ctx in [&origin_z, &other_a, &origin_m] {
-            set_touched(ctx, 1_000);
-        }
-
-        assert_eq!(list_contexts(&env.cfg), vec![origin_m, origin_z, other_a]);
     }
 
     #[test]
@@ -1260,8 +1126,11 @@ mod tests {
 
         let ctx = create(&env, "origin", "feat");
 
-        assert!(!is_dirty(&ctx).unwrap());
-        assert_eq!(unpushed_commits(&ctx).unwrap(), Vec::<String>::new());
+        assert!(!checkout::is_dirty(co(&ctx)).unwrap());
+        assert_eq!(
+            checkout::unpushed_commits(co(&ctx)).unwrap(),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -1269,9 +1138,9 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
-        std::fs::write(ctx.path.join("scratch.txt"), "x\n").unwrap();
+        std::fs::write(co(&ctx).join("scratch.txt"), "x\n").unwrap();
 
-        assert!(is_dirty(&ctx).unwrap());
+        assert!(checkout::is_dirty(co(&ctx)).unwrap());
     }
 
     #[test]
@@ -1279,23 +1148,20 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
-        commit_file(&ctx.path, "work.txt", "x\n");
+        commit_file(co(&ctx), "work.txt", "x\n");
 
-        assert_eq!(unpushed_commits(&ctx).unwrap().len(), 1);
+        assert_eq!(checkout::unpushed_commits(co(&ctx)).unwrap().len(), 1);
     }
 
     #[test]
-    fn archive_moves_the_checkout_out_of_the_contexts() {
+    fn archive_moves_the_directory_out_of_the_contexts() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
         let archived = archive_context(&env.cfg, &ctx).unwrap();
 
-        assert_eq!(
-            archived.path,
-            env.cfg.archive_dir.join("origin").join("feat")
-        );
-        assert!(archived.path.join("README.md").exists());
+        assert_eq!(archived.path, env.cfg.archive_dir.join("feat"));
+        assert!(co(&archived).join("README.md").exists());
         assert_eq!(list_contexts(&env.cfg), vec![]);
         assert_eq!(list_archived(&env.cfg), vec![archived]);
     }
@@ -1335,7 +1201,7 @@ mod tests {
 
         assert!(
             err.to_string()
-                .contains("already used by archived origin/feat")
+                .contains("already used by an archived context")
         );
         assert_eq!(list_archived(&env.cfg), vec![archived]);
     }
@@ -1344,7 +1210,7 @@ mod tests {
     fn archive_refuses_to_move_onto_an_occupied_path() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
-        std::fs::create_dir_all(env.cfg.archive_dir.join("origin").join("feat")).unwrap();
+        std::fs::create_dir_all(env.cfg.archive_dir.join("feat")).unwrap();
 
         let err = archive_context(&env.cfg, &ctx).expect_err("must reject");
 
@@ -1412,33 +1278,22 @@ mod tests {
         let clash = stale.path.with_file_name("feat");
         std::fs::rename(&stale.path, &clash).unwrap();
 
-        let err = unarchive_context(
-            &env.cfg,
-            &Context {
-                repo: Some("origin".to_string()),
-                name: "feat".to_string(),
-                path: clash.clone(),
-            },
-        )
-        .expect_err("must reject");
+        let err = unarchive_context(&env.cfg, &load(&clash)).expect_err("must reject");
 
-        assert!(err.to_string().contains("already used by origin/feat"));
+        assert!(err.to_string().contains("is already used"));
         assert!(live.path.exists());
         assert!(clash.exists());
     }
 
     #[test]
-    fn rename_moves_the_checkout_and_keeps_the_branch() {
+    fn rename_moves_the_directory_and_keeps_the_branch() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
         let renamed = rename_context(&env.cfg, &ctx, "better").unwrap();
 
-        assert_eq!(
-            renamed.path,
-            env.cfg.contexts_dir.join("origin").join("better")
-        );
-        assert_eq!(current_branch(&renamed), "feat");
+        assert_eq!(renamed.path, env.cfg.contexts_dir.join("better"));
+        assert_eq!(checkout::current_branch(co(&renamed)), "feat");
         assert!(!ctx.path.exists());
         assert_eq!(list_contexts(&env.cfg), vec![renamed]);
     }
@@ -1450,10 +1305,7 @@ mod tests {
 
         let renamed = rename_context(&env.cfg, &archived, "better").unwrap();
 
-        assert_eq!(
-            renamed.path,
-            env.cfg.archive_dir.join("origin").join("better")
-        );
+        assert_eq!(renamed.path, env.cfg.archive_dir.join("better"));
         assert_eq!(list_archived(&env.cfg), vec![renamed]);
         assert_eq!(list_contexts(&env.cfg), vec![]);
     }
@@ -1466,11 +1318,11 @@ mod tests {
         archive_context(&env.cfg, &create(&env, "origin", "cold")).unwrap();
 
         let err = rename_context(&env.cfg, &ctx, "live").expect_err("must reject");
-        assert!(err.to_string().contains("already used by origin/live"));
+        assert!(err.to_string().contains("is already used"));
         let err = rename_context(&env.cfg, &ctx, "cold").expect_err("must reject");
         assert!(
             err.to_string()
-                .contains("already used by archived origin/cold")
+                .contains("already used by an archived context")
         );
         assert!(ctx.path.exists());
     }
@@ -1532,7 +1384,7 @@ mod tests {
 
         rename_context(&env.cfg, &archived, "better").unwrap();
 
-        let restored = context_path(&env.cfg, Some("origin"), "better");
+        let restored = context_path(&env.cfg, "better");
         assert!(projects.join(project_key(&resolved(&restored))).is_dir());
         assert!(!old.exists());
     }
@@ -1582,23 +1434,20 @@ mod tests {
         // A context whose removal was interrupted must not break listings.
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
-        std::fs::remove_file(ctx.path.join(".git").join("HEAD")).unwrap();
+        std::fs::remove_file(co(&ctx).join(".git").join("HEAD")).unwrap();
 
-        assert_eq!(current_branch(&ctx), "");
+        assert_eq!(checkout::current_branch(co(&ctx)), "");
     }
 
     #[test]
-    fn remove_context_deletes_the_checkout() {
+    fn remove_context_deletes_the_directory() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
         remove_context(&ctx).unwrap();
 
         assert_eq!(list_contexts(&env.cfg), vec![]);
-        assert_eq!(
-            sorted_dirs(&env.cfg.contexts_dir.join("origin")),
-            vec![] as Vec<PathBuf>
-        );
+        assert_eq!(sorted_dirs(&env.cfg.contexts_dir), vec![] as Vec<PathBuf>);
     }
 
     #[test]

@@ -346,9 +346,12 @@ mod tests {
 
     fn ctx(repo: &str, name: &str) -> Context {
         Context {
-            repo: Some(repo.to_string()),
             name: name.to_string(),
             path: PathBuf::from("/w"),
+            checkouts: vec![crate::contexts::Checkout {
+                repo: repo.to_string(),
+                path: PathBuf::from("/w").join(repo),
+            }],
         }
     }
 
