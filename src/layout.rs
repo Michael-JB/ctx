@@ -63,7 +63,8 @@ pub(crate) fn unknown_keys(data: &Table, known: &[&str]) -> Option<String> {
     Some(unknown.join(", "))
 }
 
-/// A TOML value as the string Python's `str()` coercion would make of it.
+/// A TOML value as a string: a string as it is, any other value as TOML
+/// writes it.
 pub(crate) fn coerce_string(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
@@ -71,7 +72,7 @@ pub(crate) fn coerce_string(value: &Value) -> String {
     }
 }
 
-/// Python-style truthiness for TOML values.
+/// Whether a TOML value counts as true: false, zero and empty values do not.
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Boolean(b) => *b,

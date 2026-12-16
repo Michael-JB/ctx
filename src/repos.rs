@@ -159,7 +159,6 @@ fn check_repo_name(name: &str) -> Result<()> {
 }
 
 pub fn add_repo(cfg: &Config, url: &str, name: Option<&str>) -> Result<String> {
-    // An empty name falls back like Python's `name or name_from_url(url)`.
     let name = match name {
         Some(name) if !name.is_empty() => name.to_string(),
         _ => name_from_url(url),
