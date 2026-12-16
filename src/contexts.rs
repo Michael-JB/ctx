@@ -215,22 +215,10 @@ pub fn slug(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
-/// Two names denote the same context when they slug alike: a directory
-/// created before names were slugged keeps its raw name, and must answer
-/// to the slug too.
-fn same_name(a: &str, b: &str) -> bool {
-    slug(a) == slug(b)
-}
-
-/// The context a name denotes among `candidates`. An exact match wins over
-/// a slug match, so that a pre-slug `a b` beside `a-b` can still be told
-/// apart.
+/// The context a name denotes among `candidates`.
 fn find_named(candidates: Vec<Context>, name: &str) -> Option<Context> {
-    candidates
-        .iter()
-        .position(|ctx| ctx.name == name)
-        .or_else(|| candidates.iter().position(|ctx| same_name(&ctx.name, name)))
-        .map(|at| candidates.into_iter().nth(at).unwrap())
+    let name = slug(name);
+    candidates.into_iter().find(|ctx| ctx.name == name)
 }
 
 /// Resolve a context name; names are globally unique.
@@ -239,15 +227,12 @@ pub fn find_context(cfg: &Config, name: &str) -> Result<Context> {
         .ok_or_else(|| CtxError::Msg(format!("no context '{name}'")))
 }
 
-/// Names are unique across live and archived contexts alike.
-///
-/// Sharing a name with an archived context would leave that archive
-/// unrestorable, so the two pools compete for the same names. Names that
-/// slug alike compete too, since the slug is what goes on disk.
+/// A name is free when no other context, live or archived, has it as its
+/// name or as its directory's name. `name` is slugged already.
 fn check_name_free(cfg: &Config, name: &str, exclude: Option<&Path>) -> Result<()> {
     let taken = |ctxs: Vec<Context>| {
         ctxs.iter()
-            .any(|ctx| same_name(&ctx.name, name) && Some(ctx.path.as_path()) != exclude)
+            .any(|ctx| ctx.name == name && Some(ctx.path.as_path()) != exclude)
     };
     if taken(list_contexts(cfg)) {
         return msg(format!("context name '{name}' is already used"));
@@ -263,7 +248,7 @@ fn check_name_free(cfg: &Config, name: &str, exclude: Option<&Path>) -> Result<(
     all.extend(list_archived(cfg));
     let holder = all
         .iter()
-        .find(|ctx| same_name(&dir_name(&ctx.path), name) && Some(ctx.path.as_path()) != exclude);
+        .find(|ctx| dir_name(&ctx.path) == name && Some(ctx.path.as_path()) != exclude);
     if let Some(holder) = holder {
         return msg(format!(
             "'{name}' is the directory of context '{}'",
@@ -288,8 +273,7 @@ fn check_new_name(cfg: &Config, name: &str, exclude: Option<&Path>) -> Result<(S
     let slugged = slug(name);
     let branch = branch_for(cfg, &slugged);
     check_name(&slugged, &branch)?;
-    // Checked as typed, so a refusal names what the user asked for.
-    check_name_free(cfg, name, exclude)?;
+    check_name_free(cfg, &slugged, exclude)?;
     Ok((slugged, branch))
 }
 
@@ -756,54 +740,7 @@ mod tests {
 
         let err = create_context(&env.cfg, "origin", "two words", None).expect_err("must reject");
 
-        // The refusal names the context as asked for, not its slug.
-        assert!(err.to_string().contains("'two words' is already used"));
-    }
-
-    /// A context whose directory predates slugged names.
-    fn create_legacy(env: &TestEnv, repo: &str, name: &str) -> Context {
-        let ctx = create(env, repo, "legacy-stand-in");
-        let path = ctx.path.with_file_name(name);
-        std::fs::rename(&ctx.path, &path).unwrap();
-        std::fs::write(name_file(&path), name).unwrap();
-        read(&path, name.to_string())
-    }
-
-    #[test]
-    fn a_legacy_name_answers_to_its_slug() {
-        let (env, _origin) = registered();
-        let legacy = create_legacy(&env, "origin", "two words");
-
-        assert_eq!(find_context(&env.cfg, "two-words").unwrap(), legacy);
-        assert_eq!(find_any(&env.cfg, "two-words").unwrap(), legacy);
-        let archived = legacy.clone();
-        archive_context(&archived).unwrap();
-        assert_eq!(find_archived(&env.cfg, "two-words").unwrap(), archived);
-    }
-
-    #[test]
-    fn an_exact_name_wins_over_a_slug_match() {
-        // Both could exist before names were slugged; each must stay reachable.
-        let (env, _origin) = registered();
-        let legacy = create_legacy(&env, "origin", "two words");
-        let slugged = create_legacy(&env, "origin", "two-words");
-
-        assert_eq!(find_context(&env.cfg, "two words").unwrap(), legacy);
-        assert_eq!(find_context(&env.cfg, "two-words").unwrap(), slugged);
-    }
-
-    #[test]
-    fn a_legacy_name_keeps_its_slug_taken() {
-        let (env, _origin) = registered();
-        let legacy = create_legacy(&env, "origin", "two words");
-
-        let err = create_context(&env.cfg, "origin", "two-words", None).expect_err("must reject");
-
-        assert!(err.to_string().contains("is already used"));
-        // Renaming to the same words stores the slug.
-        let renamed = rename_context(&env.cfg, &legacy, "two words").unwrap();
-        assert_eq!(renamed.name, "two-words");
-        assert_eq!(renamed.path, legacy.path);
+        assert!(err.to_string().contains("'two-words' is already used"));
     }
 
     #[test]
