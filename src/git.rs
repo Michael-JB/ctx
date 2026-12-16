@@ -66,8 +66,8 @@ fn command(args: &[&str], cwd: Option<&Path>) -> Command {
     command_with(
         args,
         cwd,
-        std::env::var_os("GIT_SSH_COMMAND").is_some(),
-        std::env::var_os("GIT_TERMINAL_PROMPT").is_some(),
+        crate::proc::env_var("GIT_SSH_COMMAND").is_some(),
+        crate::proc::env_var("GIT_TERMINAL_PROMPT").is_some(),
     )
 }
 
@@ -80,7 +80,7 @@ pub fn fill_credentials(url: &str) -> Result<(String, String), GitError> {
     let mut cmd = command_with(
         &args,
         None,
-        std::env::var_os("GIT_SSH_COMMAND").is_some(),
+        crate::proc::env_var("GIT_SSH_COMMAND").is_some(),
         true,
     );
     // The prompt itself goes to the tty, so stderr only ever carries errors.

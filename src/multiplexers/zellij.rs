@@ -237,7 +237,7 @@ impl Multiplexer for ZellijMultiplexer {
             return Ok(());
         }
         let layout_file = write_layout_file(spec)?;
-        let mut cmd = std::process::Command::new("zellij");
+        let mut cmd = new_command("zellij");
         cmd.env_clear()
             .envs(env_without_zellij())
             .envs(spec.env.iter().cloned());

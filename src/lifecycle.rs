@@ -203,7 +203,7 @@ impl<'a> Lifecycle<'a> {
         )];
         // ctx commands run inside the session must read the same config file
         // as this process.
-        if let Ok(config) = std::env::var(crate::config::CONFIG_VARIABLE)
+        if let Some(config) = crate::proc::env_var(crate::config::CONFIG_VARIABLE)
             && !config.is_empty()
         {
             env.push((crate::config::CONFIG_VARIABLE.to_string(), config));
