@@ -1,15 +1,48 @@
 //! Status column providers: user commands plus the built-ins.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+mod agent;
+mod pr;
+
+pub use agent::{agent_status_file, set_agent_status};
+
+use std::time::Duration;
 
 use crate::checkout;
 use crate::config::{Config, StatusBuiltin, StatusColumn, StatusSource};
-use crate::contexts::{self, Checkout, Context};
-use crate::forge;
+use crate::contexts::{Checkout, Context};
 use crate::proc::{carry_env, first_line, new_command};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
+
+/// A status that ctx reads itself.
+trait Source: Sync {
+    /// Whether there is one value per context, not one per checkout.
+    fn context_scoped(&self) -> bool {
+        false
+    }
+
+    /// Seconds between reads when the column sets no interval; 0 means
+    /// every ask.
+    fn default_interval(&self) -> f64 {
+        0.0
+    }
+
+    /// The status: a word, then optional detail. A source that is not
+    /// context-scoped has no value without a checkout.
+    fn value(&self, ctx: &Context, checkout: Option<&Checkout>) -> Option<String>;
+
+    /// A compact display form of a status word.
+    fn icon(&self, _word: &str, _nerd_font: bool) -> Option<&'static str> {
+        None
+    }
+}
+
+fn source(builtin: StatusBuiltin) -> &'static dyn Source {
+    match builtin {
+        StatusBuiltin::Agent => &agent::Agent,
+        StatusBuiltin::GitHub => &pr::GitHub,
+    }
+}
 
 /// One checkout of a context. Checkout-scoped providers report on this.
 #[derive(Clone, Copy)]
@@ -32,108 +65,6 @@ pub fn command_status(target: Target, command: &str) -> Option<String> {
     first_line(cmd, TIMEOUT)
 }
 
-/// The path of the agent-status file of the context at `root`.
-pub fn agent_status_file(root: &Path) -> PathBuf {
-    contexts::meta_dir(root).join("agent-status")
-}
-
-/// Record what the tool running in the context that contains `dir` is
-/// doing, as one word; None clears it. Does nothing outside a context.
-pub fn set_agent_status(dir: &Path, state: Option<&str>) {
-    let Some(root) = contexts::find_root(dir) else {
-        return;
-    };
-    let path = agent_status_file(root);
-    let Some(state) = state else {
-        let _ = std::fs::remove_file(&path);
-        return;
-    };
-    let current = std::fs::read_to_string(&path)
-        .ok()
-        .map(|text| text.trim().to_string());
-    // Rewrite only on change: the file's mtime is the state's start.
-    if current.as_deref() != Some(state) {
-        let _ = std::fs::write(&path, format!("{state}\n"));
-    }
-}
-
-/// The `agent` built-in: the context's agent-status file.
-///
-/// Agent harness hooks write a word (working, monitoring, blocked, idle) to
-/// `.ctx/agent-status`, rewriting it only when the state changes, so the
-/// file's mtime is the state's start; active states show their age from it.
-/// In a stale context the file speaks for an agent that is gone (a hard
-/// kill skips the hooks) and reads as no status.
-pub fn agent_status(ctx: &Context) -> Option<String> {
-    let now = SystemTime::now();
-    if contexts::is_stale(ctx, now) {
-        return None;
-    }
-    let path = agent_status_file(&ctx.path);
-    let mtime = std::fs::metadata(&path)
-        .and_then(|meta| meta.modified())
-        .ok()?;
-    let age = now
-        .duration_since(mtime)
-        .unwrap_or(Duration::ZERO)
-        .as_secs_f64();
-    let text = std::fs::read_to_string(&path).ok()?;
-    let word = text.trim().lines().next()?.trim().to_string();
-    if word.is_empty() {
-        return None;
-    }
-    if word == "working" || word == "monitoring" {
-        return Some(format!("{word} {}", elapsed(age)));
-    }
-    Some(word)
-}
-
-/// Seconds only under the first minute: a table full of ticking
-/// second-counters reads as nervous.
-fn elapsed(seconds: f64) -> String {
-    let whole = seconds as u64;
-    if whole < 60 {
-        format!("{whole}s")
-    } else if whole < 3600 {
-        format!("{}m", whole / 60)
-    } else if whole < 86_400 {
-        format!("{}h{}m", whole / 3600, whole % 3600 / 60)
-    } else {
-        format!("{}d{}h", whole / 86_400, whole % 86_400 / 3600)
-    }
-}
-
-// Compact display forms per built-in; colour still keys on the status word.
-// Nerd-font glyphs by default, plain Unicode with nerd_font = false.
-fn builtin_icon(builtin: StatusBuiltin, word: &str, nerd_font: bool) -> Option<&'static str> {
-    if builtin != StatusBuiltin::GitHub {
-        return None;
-    }
-    if nerd_font {
-        match word {
-            "merged" => Some("\u{f419}"),    // nf-oct-git_merge
-            "closed" => Some("\u{f05e}"),    // nf-fa-ban
-            "conflicts" => Some("\u{f071}"), // nf-fa-warning
-            "failing" => Some("\u{f00d}"),   // nf-fa-times
-            "draft" => Some("\u{f040}"),     // nf-fa-pencil
-            "pending" => Some("\u{f017}"),   // nf-fa-clock_o
-            "ready" => Some("\u{f00c}"),     // nf-fa-check
-            _ => None,
-        }
-    } else {
-        match word {
-            "merged" => Some("◆"),
-            "closed" => Some("⊘"),
-            "conflicts" => Some("⚠"),
-            "failing" => Some("✖"),
-            "draft" => Some("✎"),
-            "pending" => Some("◌"),
-            "ready" => Some("✔"),
-            _ => None,
-        }
-    }
-}
-
 /// A cell's display form: its leading word mapped through the built-in's icons.
 ///
 /// Any detail after the word (e.g. the elapsed time in "working 1m30s")
@@ -144,7 +75,7 @@ pub fn cell_icon(column: &StatusColumn, cell: &str, nerd_font: bool) -> String {
         None => (cell, ""),
     };
     let display = match &column.source {
-        StatusSource::Builtin(builtin) => builtin_icon(*builtin, word, nerd_font),
+        StatusSource::Builtin(builtin) => source(*builtin).icon(word, nerd_font),
         StatusSource::Command(_) => None,
     }
     .unwrap_or(word);
@@ -191,19 +122,19 @@ pub fn refresh_interval(column: &StatusColumn) -> f64 {
     if let Some(interval) = column.interval {
         return interval;
     }
-    // Default refresh interval per built-in: how often a caller should re-run
-    // the provider. Keeps the GitHub built-in well inside API rate limits when
-    // the caller polls every couple of seconds. 0 means every ask.
-    match column.source {
-        StatusSource::Builtin(StatusBuiltin::GitHub) => 30.0,
-        _ => 0.0,
+    match &column.source {
+        StatusSource::Builtin(builtin) => source(*builtin).default_interval(),
+        StatusSource::Command(_) => 0.0,
     }
 }
 
 /// Whether a column has one value per context (true) or one value per
 /// checkout (false).
 pub fn context_scoped(column: &StatusColumn) -> bool {
-    column.source == StatusSource::Builtin(StatusBuiltin::Agent)
+    match &column.source {
+        StatusSource::Builtin(builtin) => source(*builtin).context_scoped(),
+        StatusSource::Command(_) => false,
+    }
 }
 
 /// A column's value for a context and one of its checkouts. A
@@ -213,13 +144,15 @@ pub fn column_status(
     checkout: Option<&Checkout>,
     column: &StatusColumn,
 ) -> Option<String> {
-    let target = checkout.map(|checkout| Target { ctx, checkout });
     match &column.source {
-        StatusSource::Builtin(StatusBuiltin::Agent) => agent_status(ctx),
-        StatusSource::Command(command) => command_status(target?, command),
-        StatusSource::Builtin(StatusBuiltin::GitHub) => {
-            forge::pr_status(&target?.checkout.path, TIMEOUT)
-        }
+        StatusSource::Builtin(builtin) => source(*builtin).value(ctx, checkout),
+        StatusSource::Command(command) => command_status(
+            Target {
+                ctx,
+                checkout: checkout?,
+            },
+            command,
+        ),
     }
 }
 
@@ -276,11 +209,15 @@ pub fn status_cells(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>) ->
 mod tests {
     use std::path::PathBuf;
 
+    use super::agent::{agent_status, elapsed};
+    use std::time::SystemTime;
+
     use super::*;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::{commit_file, origin_repo};
     use crate::proc::fake_cli;
     use crate::repos::add_repo;
+    use crate::{contexts, forge};
 
     fn context() -> (TestEnv, Context) {
         let env = test_env();
