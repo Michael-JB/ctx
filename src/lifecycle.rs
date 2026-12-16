@@ -113,7 +113,7 @@ impl<'a> Lifecycle<'a> {
         let (ctx, branch) = contexts::claim(self.cfg, name)?;
         if let Err(err) = self.clone_all(&ctx.path, &branch, specs, refreshes) {
             // Remove a partial context so the name is free for a retry.
-            let _ = std::fs::remove_dir_all(&ctx.path);
+            let _ = contexts::remove_context(&ctx);
             return Err(err);
         }
         let ctx = contexts::reload(&ctx);
