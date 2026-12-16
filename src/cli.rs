@@ -259,8 +259,10 @@ fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
 
 fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
-    // Print before opening: an attach only returns when the user detaches.
+    // Unarchive here, to print before opening: an attach only returns
+    // when the user detaches.
     if contexts::is_archived(&ctx) {
+        contexts::unarchive_context(&ctx)?;
         writeln!(io.out, "unarchived {}", ctx.name)?;
     }
     deps.lifecycle().open(&ctx, lifecycle::Launch::Resume)?;
@@ -394,9 +396,10 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
     let lifecycle = deps.lifecycle();
     // If this fails, the context is unchanged and keeps its session.
     let deletion = lifecycle.begin_delete(&ctx)?;
-    // Finish even when the echo fails, e.g. on a broken pipe.
-    let echoed = writeln!(io.out, "removed {}", ctx.name);
-    lifecycle.finish_delete(deletion)?;
+    let mut echoed = Ok(());
+    lifecycle.finish_delete(deletion, || {
+        echoed = writeln!(io.out, "removed {}", ctx.name);
+    })?;
     echoed?;
     Ok(())
 }
@@ -476,9 +479,14 @@ fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
     // requests below are the fallback for terminal-takeover attaches.
     let app = crate::tui::CtxTui::new(deps.cfg.clone(), deps.mux.clone(), exit_on_open);
     app.check_for_update();
-    match app.run()? {
+    fulfil(deps, io, app.run()?)
+}
+
+/// Do what the TUI asked for when it exited.
+fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Result<()> {
+    match request {
         Some(crate::tui::Request::Open { name }) => {
-            let ctx = contexts::find_context(&deps.cfg, &name)?;
+            let ctx = contexts::find_any(&deps.cfg, &name)?;
             deps.lifecycle().open(&ctx, lifecycle::Launch::Resume)?;
         }
         Some(crate::tui::Request::New { repos, name }) => {
@@ -939,6 +947,16 @@ mod tests {
     }
 
     #[test]
+    fn new_detach_marks_the_session_as_fresh() {
+        let (_env, deps, mux) = registered();
+        let deps = with_claude_layout(deps);
+
+        invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
+
+        assert!(!mux.commands()[0].contains("--continue"));
+    }
+
+    #[test]
     fn new_without_repos_reports_the_created_context() {
         let env = test_env();
         let (deps, mux) = deps_for(&env);
@@ -1276,6 +1294,25 @@ mod tests {
     }
 
     #[test]
+    fn the_tui_s_request_to_open_an_archived_context_unarchives_it() {
+        let (_env, deps, mux) = registered();
+        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io {
+            out: &mut out,
+            err: &mut err,
+        };
+        let request = crate::tui::Request::Open {
+            name: "feat".to_string(),
+        };
+
+        fulfil(&deps, &mut io, Some(request)).unwrap();
+
+        assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
+        assert_eq!(mux.opened(), ["feat"]);
+    }
+
+    #[test]
     fn rm_kills_the_session_even_when_removal_fails() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1296,6 +1333,7 @@ mod tests {
         std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         assert_ne!(run.code, 0);
+        assert!(!run.out.contains("removed"));
         assert_eq!(mux.killed(), ["feat"]);
     }
 

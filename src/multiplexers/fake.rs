@@ -24,6 +24,10 @@ pub struct State {
     pub calls: Vec<Call>,
     /// The session of every create and open, in order.
     pub sessions: Vec<Session>,
+    /// Whether an open takes over the terminal, as outside a multiplexer.
+    pub takes_over: bool,
+    /// Whether a kill fails. It still ends the session.
+    pub kill_fails: bool,
     /// A path to look for at every kill.
     pub watch: Option<PathBuf>,
     /// Whether `watch` existed at the last kill.
@@ -100,7 +104,7 @@ impl State {
 
 impl Multiplexer for FakeMux {
     fn can_open_in_place(&self) -> bool {
-        true
+        !self.state().takes_over
     }
 
     fn exists(&self, key: &str) -> bool {
@@ -130,6 +134,9 @@ impl Multiplexer for FakeMux {
         state.running.retain(|running| running != key);
         state.watched_at_kill = state.watch.as_ref().map(|path| path.exists());
         state.calls.push(Call::Kill(key.to_string()));
+        if state.kill_fails {
+            return Err(MultiplexerError("kill failed".to_string()));
+        }
         Ok(())
     }
 }

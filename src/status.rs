@@ -248,17 +248,11 @@ pub fn column_status(
     checkout: Option<&Checkout>,
     column: &StatusColumn,
 ) -> Option<String> {
-    if context_scoped(column) {
-        return agent_status(ctx);
-    }
-    let target = Target {
-        ctx,
-        checkout: checkout?,
-    };
+    let target = checkout.map(|checkout| Target { ctx, checkout });
     match &column.source {
-        StatusSource::Command(command) => command_status(target, command),
-        StatusSource::Builtin(StatusBuiltin::GitHub) => pr_status(target),
         StatusSource::Builtin(StatusBuiltin::Agent) => agent_status(ctx),
+        StatusSource::Command(command) => command_status(target?, command),
+        StatusSource::Builtin(StatusBuiltin::GitHub) => pr_status(target?),
     }
 }
 

@@ -1,6 +1,6 @@
-//! What ctx does with a context and its session: create, add repos, open,
-//! archive, delete. The CLI and the TUI both drive ctx through this module,
-//! and it reaches the multiplexer only through the `Multiplexer` trait.
+//! Operations on a context that involve its checkouts or its session:
+//! create, add repos, open, archive, delete. The multiplexer is reached
+//! only through the `Multiplexer` trait.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -226,28 +226,37 @@ impl<'a> Lifecycle<'a> {
 
     /// Delete the context, its files and its session.
     pub fn delete(&self, ctx: &Context) -> Result<()> {
-        self.finish_delete(self.begin_delete(ctx)?)
+        self.finish_delete(self.begin_delete(ctx)?, || {})
     }
 
-    /// Delete the context's files and end its session.
-    pub fn finish_delete(&self, deletion: Deletion) -> Result<()> {
+    /// Delete the context's files and end its session. `on_deleted` runs
+    /// once the files are gone. Ending the session can end this process,
+    /// so code after this call may not run.
+    pub fn finish_delete(&self, deletion: Deletion, on_deleted: impl FnOnce()) -> Result<()> {
         let Deletion { ctx, doomed } = deletion;
-        let session = self.mux.exists(&ctx.dir_name());
-        let own = session && self.mux.is_current(&ctx.dir_name());
-        if session && !own {
-            // End the session first, so that nothing in it writes into the
-            // directory while it is deleted.
-            self.mux.kill(&ctx.dir_name())?;
-        }
+        let key = ctx.dir_name();
+        let session = self.mux.exists(&key);
+        let own = session && self.mux.is_current(&key);
+        // End another session first, so that nothing in it writes into the
+        // directory while it is deleted.
+        let killed = if session && !own {
+            self.mux.kill(&key)
+        } else {
+            Ok(())
+        };
+        // Delete the files even if ending the session failed.
         let deleted = contexts::finish_removal(&doomed);
+        if deleted.is_ok() {
+            on_deleted();
+        }
         if own {
             self.switch_away(&ctx);
-            // Kill last: killing our own session ends this process, so
-            // nothing after the kill is guaranteed to run. Kill even if
-            // deleting the files failed; the startup sweep finishes that.
-            self.mux.kill(&ctx.dir_name())?;
+            // Kill even if deleting the files failed.
+            self.mux.kill(&key)?;
         }
-        deleted
+        deleted?;
+        killed?;
+        Ok(())
     }
 
     /// Move the client to the most recent other context that has a session.
@@ -996,7 +1005,7 @@ mod tests {
         let deletion = lifecycle.begin_delete(&one).unwrap();
         assert!(mux.calls().is_empty());
         assert!(find_any(&env.cfg, "one").is_err());
-        lifecycle.finish_delete(deletion).unwrap();
+        lifecycle.finish_delete(deletion, || {}).unwrap();
 
         assert_eq!(
             mux.calls(),
@@ -1080,5 +1089,36 @@ mod tests {
         let commands = mux.commands();
         assert!(commands[0].contains("ctx builtin claude trust; "));
         assert!(commands[0].contains(" exec claude hi --add-dir "));
+    }
+
+    #[test]
+    fn delete_removes_the_files_even_if_ending_the_session_fails() {
+        let (env, mux, one, _two) = two_sessions();
+        mux.state().kill_fails = true;
+
+        let err = Lifecycle::new(&env.cfg, &mux).delete(&one);
+
+        assert!(err.is_err());
+        let left: Vec<_> = std::fs::read_dir(&env.cfg.contexts_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["two"]);
+    }
+
+    #[test]
+    fn delete_reports_the_files_gone_before_it_ends_its_own_session() {
+        let (env, mux, one, _two) = two_sessions();
+        mux.state().current = Some("one".to_string());
+        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+        let deletion = lifecycle.begin_delete(&one).unwrap();
+        let mut kills_at_report = None;
+
+        lifecycle
+            .finish_delete(deletion, || kills_at_report = Some(mux.killed().len()))
+            .unwrap();
+
+        assert_eq!(kills_at_report, Some(0));
+        assert_eq!(mux.killed(), ["one"]);
     }
 }
