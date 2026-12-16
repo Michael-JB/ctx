@@ -1,6 +1,5 @@
 pub mod builtins;
 pub mod checkout;
-pub mod claude_hook;
 pub mod cli;
 pub mod config;
 pub mod contexts;

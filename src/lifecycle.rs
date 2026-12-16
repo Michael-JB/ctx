@@ -79,6 +79,15 @@ pub fn unsaved_work(ctx: &Context) -> Result<Vec<Unsaved>> {
     Ok(unsaved)
 }
 
+/// The context as a builtin sees it.
+pub fn place(ctx: &Context) -> Place {
+    Place {
+        dir: ctx.path.clone(),
+        checkouts: ctx.checkouts.iter().map(|c| c.path.clone()).collect(),
+        env_file: crate::envfile::context_file(&ctx.path),
+    }
+}
+
 /// A context whose deletion has begun: listings no longer show it, but its
 /// files and its session still exist.
 pub struct Deletion {
@@ -199,11 +208,7 @@ impl<'a> Lifecycle<'a> {
         {
             env.push((crate::config::CONFIG_VARIABLE.to_string(), config));
         }
-        let place = Place {
-            dir: ctx.path.clone(),
-            checkouts: ctx.checkouts.iter().map(|c| c.path.clone()).collect(),
-            env_file: crate::envfile::context_file(&ctx.path),
-        };
+        let place = place(ctx);
         Session {
             // The directory name, so that a rename leaves the session alone.
             key: ctx.dir_name(),

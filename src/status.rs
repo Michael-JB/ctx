@@ -1,5 +1,6 @@
 //! Status column providers: user commands plus the built-ins.
 
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -47,8 +48,28 @@ pub fn command_status(target: Target, command: &str) -> Option<String> {
 }
 
 /// The path of the agent-status file of the context at `root`.
-pub fn agent_status_file(root: &std::path::Path) -> std::path::PathBuf {
+pub fn agent_status_file(root: &Path) -> PathBuf {
     contexts::meta_dir(root).join("agent-status")
+}
+
+/// Record what the tool running in the context that contains `dir` is
+/// doing, as one word; None clears it. Does nothing outside a context.
+pub fn set_agent_status(dir: &Path, state: Option<&str>) {
+    let Some(root) = contexts::find_root(dir) else {
+        return;
+    };
+    let path = agent_status_file(root);
+    let Some(state) = state else {
+        let _ = std::fs::remove_file(&path);
+        return;
+    };
+    let current = std::fs::read_to_string(&path)
+        .ok()
+        .map(|text| text.trim().to_string());
+    // Rewrite only on change: the file's mtime is the state's start.
+    if current.as_deref() != Some(state) {
+        let _ = std::fs::write(&path, format!("{state}\n"));
+    }
 }
 
 /// The `agent` built-in: the context's agent-status file.
@@ -650,5 +671,62 @@ mod tests {
             status_cells(&env.cfg, &ctx, ctx.checkouts.first()),
             vec![""]
         );
+    }
+
+    #[test]
+    fn set_agent_status_writes_and_clears_the_word() {
+        let (_env, ctx) = context();
+
+        set_agent_status(&ctx.path, Some("idle"));
+        assert_eq!(
+            std::fs::read_to_string(agent_status_file(&ctx.path)).unwrap(),
+            "idle\n"
+        );
+
+        set_agent_status(&ctx.path, None);
+        assert!(!agent_status_file(&ctx.path).exists());
+        set_agent_status(&ctx.path, None); // clearing twice is fine
+    }
+
+    #[test]
+    fn set_agent_status_keeps_the_mtime_of_an_unchanged_word() {
+        // The file's mtime is the state's start; rewrites would reset the clock.
+        let (_env, ctx) = context();
+        let path = agent_status_file(&ctx.path);
+        set_agent_status(&ctx.path, Some("working"));
+        let started = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+
+        set_agent_status(&ctx.path, Some("working"));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            started
+        );
+
+        set_agent_status(&ctx.path, Some("idle"));
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            started
+        );
+    }
+
+    #[test]
+    fn set_agent_status_from_below_the_context_reports_for_it() {
+        let (_env, ctx) = context();
+        let below = ctx.checkouts[0].path.join("src");
+        std::fs::create_dir_all(&below).unwrap();
+
+        set_agent_status(&below, Some("idle"));
+
+        assert!(agent_status_file(&ctx.path).exists());
+    }
+
+    #[test]
+    fn set_agent_status_outside_a_context_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+
+        set_agent_status(dir.path(), Some("idle"));
+
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
