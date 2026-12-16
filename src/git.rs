@@ -29,6 +29,15 @@ pub struct GitError {
     pub stderr: Option<String>,
 }
 
+impl GitError {
+    /// Whether git failed for want of credentials it could not prompt for.
+    pub fn needs_credentials(&self) -> bool {
+        self.stderr
+            .as_deref()
+            .is_some_and(|stderr| stderr.contains("terminal prompts disabled"))
+    }
+}
+
 impl std::error::Error for GitError {}
 
 impl std::fmt::Display for GitError {
