@@ -38,6 +38,8 @@ pub enum Request {
         name: String,
     },
     New {
+        /// A context that the new one replaces.
+        replace: Option<lifecycle::Deletion>,
         repos: Vec<lifecycle::RepoSpec>,
         name: String,
     },
@@ -1283,13 +1285,24 @@ impl CtxTui {
         name: String,
     ) {
         if !self.mux.can_open_in_place() {
-            if let Some(existing) = replace
-                && let Err(err) = Lifecycle::new(&self.cfg, self.mux.as_ref()).delete(&existing)
-            {
-                self.alert(err.to_string());
-                return;
-            }
-            self.outcome = Some(Request::New { repos: specs, name });
+            // Only free the name here; deleting the files can take long.
+            let replace = match replace {
+                Some(existing) => {
+                    match Lifecycle::new(&self.cfg, self.mux.as_ref()).begin_delete(&existing) {
+                        Ok(deletion) => Some(deletion),
+                        Err(err) => {
+                            self.alert(err.to_string());
+                            return;
+                        }
+                    }
+                }
+                None => None,
+            };
+            self.outcome = Some(Request::New {
+                replace,
+                repos: specs,
+                name,
+            });
             self.quit = true;
             return;
         }
@@ -2993,6 +3006,29 @@ mod tests {
         assert!(contexts::find_context(&env.cfg, "one").is_ok());
         assert!(mux.calls().contains(&Call::Kill("one".to_string())));
         assert!(mux.calls().contains(&Call::Open("one".to_string())));
+    }
+
+    #[test]
+    fn overwriting_outside_a_multiplexer_leaves_the_deleting_to_the_request() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "one");
+        let mux = running(&env.cfg, None);
+        mux.state().takes_over = true;
+        let mut app = app(&env.cfg, mux.clone());
+
+        submit_new_name(&mut app, "one");
+        app.key(KeyCode::Enter);
+
+        assert!(app.quit);
+        assert!(!ctx.path.exists(), "the name must be free");
+        assert!(matches!(
+            app.outcome,
+            Some(Request::New {
+                replace: Some(_),
+                ..
+            })
+        ));
+        assert_eq!(mux.calls(), []);
     }
 
     #[test]

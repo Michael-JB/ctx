@@ -91,6 +91,7 @@ pub fn place(ctx: &Context) -> Place {
 
 /// A context whose deletion has begun: listings no longer show it, but its
 /// files and its session still exist.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deletion {
     ctx: Context,
     doomed: PathBuf,
