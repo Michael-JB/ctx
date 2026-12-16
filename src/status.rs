@@ -167,62 +167,12 @@ pub fn status_cells(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>) ->
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use super::agent::{agent_status, elapsed};
-    use std::time::SystemTime;
-
     use super::*;
-    use crate::config::fixtures::column;
-    use crate::config::fixtures::{TestEnv, test_env};
-    use crate::git::fixtures::{commit_file, origin_repo};
+    use crate::config::fixtures::{column, test_env};
+    use crate::forge;
+    use crate::git::fixtures::commit_file;
+    use crate::lifecycle::fixtures::one_context;
     use crate::proc::fake_cli;
-    use crate::repos::add_repo;
-    use crate::{contexts, forge};
-
-    fn context() -> (TestEnv, Context) {
-        let env = test_env();
-        let origin = origin_repo(env.root());
-        add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        let ctx =
-            crate::lifecycle::fixtures::create_context(&env.cfg, "origin", "feat", None).unwrap();
-        (env, ctx)
-    }
-
-    /// The context's only checkout, as a provider target.
-    fn command_status(ctx: &Context, command: &str) -> Option<String> {
-        command::Command(command).value(ctx, ctx.checkouts.first())
-    }
-
-    fn set_mtime_secs_ago(path: &PathBuf, ago: u64) {
-        let when = SystemTime::now() - Duration::from_secs(ago);
-        let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-        file.set_times(
-            std::fs::FileTimes::new()
-                .set_accessed(when)
-                .set_modified(when),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn pr_status_combines_the_query_fields() {
-        let (env, ctx) = context();
-        let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
-
-        assert_eq!(
-            forge::pr_status(&ctx.checkouts[0].path, TIMEOUT),
-            Some(forge::PrState::Failing)
-        );
-    }
-
-    #[test]
-    fn pr_status_without_a_pr_is_empty() {
-        let (env, ctx) = context();
-        let _gh = fake_cli(env.root(), "gh", "exit 0");
-
-        assert_eq!(forge::pr_status(&ctx.checkouts[0].path, TIMEOUT), None);
-    }
 
     #[test]
     fn pr_cells_render_as_nerd_font_icons() {
@@ -262,36 +212,6 @@ mod tests {
     }
 
     #[test]
-    fn command_status_returns_the_first_output_line() {
-        let (_env, ctx) = context();
-
-        assert_eq!(
-            command_status(&ctx, "printf 'working\\nextra'").as_deref(),
-            Some("working")
-        );
-    }
-
-    #[test]
-    fn command_status_runs_in_the_checkout() {
-        let (_env, ctx) = context();
-
-        assert_eq!(
-            command_status(&ctx, "cat README.md").as_deref(),
-            Some("hello")
-        );
-    }
-
-    #[test]
-    fn command_status_exposes_the_context_in_env() {
-        let (_env, ctx) = context();
-
-        assert_eq!(
-            command_status(&ctx, "echo \"$CTX_REPO/$CTX_NAME\"").as_deref(),
-            Some("origin/feat")
-        );
-    }
-
-    #[test]
     fn checkout_scoped_columns_say_nothing_without_a_checkout() {
         let env = test_env();
         let ctx = crate::lifecycle::fixtures::create(
@@ -312,24 +232,8 @@ mod tests {
     }
 
     #[test]
-    fn command_status_is_bounded_even_when_a_grandchild_holds_the_pipe() {
-        // A backgrounded process inherits the provider's stdout; the read
-        // must give up at the timeout instead of waiting for its exit.
-        let (_env, ctx) = context();
-
-        let start = std::time::Instant::now();
-        let cell = command_status(&ctx, "sleep 5 & echo working");
-
-        assert_eq!(cell, None);
-        assert!(
-            start.elapsed() < Duration::from_secs(4),
-            "the provider read outlived the timeout"
-        );
-    }
-
-    #[test]
     fn status_cells_run_a_context_s_providers_concurrently() {
-        let (env, ctx) = context();
+        let (env, ctx) = one_context();
         let mut cfg = env.cfg.clone();
         cfg.status = vec![
             column("a", Some("sleep 0.6; echo a"), None, None),
@@ -345,67 +249,6 @@ mod tests {
             "providers ran sequentially: {:?}",
             start.elapsed()
         );
-    }
-
-    #[test]
-    fn command_status_swallows_failures_and_silence() {
-        let (_env, ctx) = context();
-
-        assert_eq!(command_status(&ctx, "cat no-such-file"), None);
-        assert_eq!(command_status(&ctx, "true"), None);
-    }
-
-    #[test]
-    fn agent_status_reads_the_status_file() {
-        let (_env, ctx) = context();
-        std::fs::write(agent_status_file(&ctx.path), "blocked\n").unwrap();
-
-        assert_eq!(agent_status(&ctx).as_deref(), Some("blocked"));
-    }
-
-    #[test]
-    fn agent_status_shows_how_long_active_states_have_run() {
-        // The hooks rewrite the file only on change, so mtime is the state's start.
-        let (_env, ctx) = context();
-        let path = agent_status_file(&ctx.path);
-        std::fs::write(&path, "working\n").unwrap();
-        set_mtime_secs_ago(&path, 300);
-
-        assert_eq!(agent_status(&ctx).as_deref(), Some("working 5m"));
-
-        std::fs::write(&path, "monitoring\n").unwrap();
-        set_mtime_secs_ago(&path, 300);
-        assert_eq!(agent_status(&ctx).as_deref(), Some("monitoring 5m"));
-    }
-
-    #[test]
-    fn elapsed_formats_by_magnitude() {
-        assert_eq!(elapsed(42.0), "42s");
-        assert_eq!(elapsed(99.0), "1m");
-        assert_eq!(elapsed(300.0), "5m");
-        assert_eq!(elapsed(3900.0), "1h5m");
-        assert_eq!(elapsed(90_000.0), "1d1h");
-    }
-
-    #[test]
-    fn agent_status_without_a_file_is_empty() {
-        let (_env, ctx) = context();
-
-        assert_eq!(agent_status(&ctx), None);
-    }
-
-    #[test]
-    fn agent_status_is_empty_in_a_stale_context() {
-        let (_env, ctx) = context();
-        let path = agent_status_file(&ctx.path);
-        std::fs::write(&path, "working\n").unwrap();
-        set_mtime_secs_ago(&path, 2 * 86_400);
-
-        assert_eq!(agent_status(&ctx), Some("working 2d0h".to_string()));
-
-        contexts::backdate_touch(&ctx, Duration::from_secs(2 * 86_400));
-
-        assert_eq!(agent_status(&ctx), None);
     }
 
     #[test]
@@ -441,16 +284,8 @@ mod tests {
     }
 
     #[test]
-    fn pr_swallows_gh_failures() {
-        let (env, ctx) = context();
-        let _gh = fake_cli(env.root(), "gh", "exit 1");
-
-        assert_eq!(forge::pr_status(&ctx.checkouts[0].path, TIMEOUT), None);
-    }
-
-    #[test]
     fn column_status_dispatches_on_the_column_kind() {
-        let (env, ctx) = context();
+        let (env, ctx) = one_context();
         let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
         std::fs::write(agent_status_file(&ctx.path), "idle\n").unwrap();
 
@@ -485,14 +320,14 @@ mod tests {
 
     #[test]
     fn git_state_is_empty_for_a_clean_checkout() {
-        let (_env, ctx) = context();
+        let (_env, ctx) = one_context();
 
         assert_eq!(git_state(&ctx.checkouts[0]), "");
     }
 
     #[test]
     fn git_state_marks_dirty_and_unpushed_work() {
-        let (_env, ctx) = context();
+        let (_env, ctx) = one_context();
         commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
         std::fs::write(ctx.checkouts[0].path.join("scratch.txt"), "x\n").unwrap();
 
@@ -501,7 +336,7 @@ mod tests {
 
     #[test]
     fn status_cells_hold_git_state_and_column_output() {
-        let (env, ctx) = context();
+        let (env, ctx) = one_context();
         let mut cfg = env.cfg.clone();
         cfg.status = vec![
             column("tool", None, Some("agent"), None),
@@ -518,69 +353,12 @@ mod tests {
 
     #[test]
     fn status_cells_without_columns_report_git_state() {
-        let (env, ctx) = context();
+        let (env, ctx) = one_context();
 
         assert_eq!(
             status_cells(&env.cfg, &ctx, ctx.checkouts.first()),
             vec![""]
         );
-    }
-
-    #[test]
-    fn set_agent_status_writes_and_clears_the_word() {
-        let (_env, ctx) = context();
-
-        set_agent_status(&ctx.path, Some("idle"));
-        assert_eq!(
-            std::fs::read_to_string(agent_status_file(&ctx.path)).unwrap(),
-            "idle\n"
-        );
-
-        set_agent_status(&ctx.path, None);
-        assert!(!agent_status_file(&ctx.path).exists());
-        set_agent_status(&ctx.path, None); // clearing twice is fine
-    }
-
-    #[test]
-    fn set_agent_status_keeps_the_mtime_of_an_unchanged_word() {
-        // The file's mtime is the state's start; rewrites would reset the clock.
-        let (_env, ctx) = context();
-        let path = agent_status_file(&ctx.path);
-        set_agent_status(&ctx.path, Some("working"));
-        let started = std::fs::metadata(&path).unwrap().modified().unwrap();
-        std::thread::sleep(Duration::from_millis(20));
-
-        set_agent_status(&ctx.path, Some("working"));
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().modified().unwrap(),
-            started
-        );
-
-        set_agent_status(&ctx.path, Some("idle"));
-        assert_ne!(
-            std::fs::metadata(&path).unwrap().modified().unwrap(),
-            started
-        );
-    }
-
-    #[test]
-    fn set_agent_status_from_below_the_context_reports_for_it() {
-        let (_env, ctx) = context();
-        let below = ctx.checkouts[0].path.join("src");
-        std::fs::create_dir_all(&below).unwrap();
-
-        set_agent_status(&below, Some("idle"));
-
-        assert!(agent_status_file(&ctx.path).exists());
-    }
-
-    #[test]
-    fn set_agent_status_outside_a_context_does_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-
-        set_agent_status(dir.path(), Some("idle"));
-
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

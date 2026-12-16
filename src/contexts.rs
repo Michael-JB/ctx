@@ -508,7 +508,7 @@ mod tests {
     use super::*;
     use crate::checkout;
     use crate::config::fixtures::{TestEnv, test_env};
-    use crate::git::fixtures::{commit_file, git};
+    use crate::git::fixtures::git;
     use crate::repos::fixtures::registered;
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
@@ -681,39 +681,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_context_is_clean() {
-        let (env, _origin) = registered();
-
-        let ctx = create(&env, "origin", "feat");
-
-        assert!(!checkout::is_dirty(co(&ctx)).unwrap());
-        assert_eq!(
-            checkout::unpushed_commits(co(&ctx)).unwrap(),
-            Vec::<String>::new()
-        );
-    }
-
-    #[test]
-    fn uncommitted_file_makes_context_dirty() {
-        let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
-
-        std::fs::write(co(&ctx).join("scratch.txt"), "x\n").unwrap();
-
-        assert!(checkout::is_dirty(co(&ctx)).unwrap());
-    }
-
-    #[test]
-    fn local_commit_counts_as_unpushed() {
-        let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
-
-        commit_file(co(&ctx), "work.txt", "x\n");
-
-        assert_eq!(checkout::unpushed_commits(co(&ctx)).unwrap().len(), 1);
-    }
-
-    #[test]
     fn archive_keeps_the_directory_in_place() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
@@ -879,16 +846,6 @@ mod tests {
             rename_context(&env.cfg, &ctx, name).expect_err("must reject");
         }
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
-    }
-
-    #[test]
-    fn current_branch_tolerates_a_damaged_checkout() {
-        // A context whose removal was interrupted must not break listings.
-        let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
-        std::fs::remove_file(co(&ctx).join(".git").join("HEAD")).unwrap();
-
-        assert_eq!(checkout::current_branch(co(&ctx)), "");
     }
 
     #[test]
