@@ -1814,4 +1814,22 @@ mod tests {
         assert_eq!(run.code, 1);
         assert!(run.err.contains("not registered"));
     }
+
+    #[test]
+    fn the_command_lines_ctx_writes_for_itself_parse() {
+        let line = crate::layout::repo_scoped_command("lazygit --debug");
+        let cli = Cli::try_parse_from(line.split(' ')).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Internal(InternalCommands::InRepo { command }))
+                if command == ["lazygit", "--debug"]
+        ));
+
+        let line = crate::builtins::own_command("echo", "trust --now");
+        let cli = Cli::try_parse_from(line.split(' ')).unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Builtin { name, args }) if name == "echo" && args == ["trust", "--now"]
+        ));
+    }
 }
