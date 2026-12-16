@@ -1369,6 +1369,10 @@ impl CtxTui {
         let Some(ctx) = self.selected_context() else {
             return;
         };
+        self.open(ctx);
+    }
+
+    fn open(&mut self, ctx: Context) {
         if !self.mux.can_open_in_place() {
             self.outcome = Some(Request::Open { name: ctx.name });
             self.quit = true;
@@ -1693,11 +1697,9 @@ impl CtxTui {
     }
 
     fn action_unarchive(&mut self) {
-        let Some(ctx) = self.selected_archived() else {
-            return;
-        };
-        self.start_busy(Panel::Archived);
-        self.unarchive_worker(ctx, false);
+        if let Some(ctx) = self.selected_archived() {
+            self.unarchive(&ctx);
+        }
     }
 
     /// Enter / space on an archived context: unarchive it and open its session.
@@ -1705,54 +1707,22 @@ impl CtxTui {
         let Some(ctx) = self.selected_archived() else {
             return;
         };
-        if !self.mux.can_open_in_place() {
-            if let Err(err) = contexts::unarchive_context(&ctx) {
-                self.alert(err.to_string());
-                return;
-            }
-            self.outcome = Some(Request::Open { name: ctx.name });
-            self.quit = true;
-            return;
+        if self.unarchive(&ctx) {
+            self.open(ctx);
         }
-        self.start_busy(Panel::Archived);
-        self.unarchive_worker(ctx, true);
     }
 
-    fn unarchive_worker(&mut self, ctx: Context, open_after: bool) {
-        let mux = self.mux.clone();
-        let tx = self.tx.clone();
-        let exit_on_open = self.exit_on_open;
-        self.workers += 1;
-        spawn_worker(move || {
-            if let Err(err) = contexts::unarchive_context(&ctx) {
-                let _ = tx.send(Event::Worker(WorkerDone {
-                    finish_busy: true,
-                    alert: Some(err.to_string()),
-                    finished: true,
-                    ..WorkerDone::default()
-                }));
-                return;
+    /// Whether the context is live afterwards.
+    fn unarchive(&mut self, ctx: &Context) -> bool {
+        let unarchived = contexts::unarchive_context(ctx);
+        self.reload();
+        match unarchived {
+            Ok(()) => true,
+            Err(err) => {
+                self.alert(err.to_string());
+                false
             }
-            let _ = tx.send(Event::Worker(WorkerDone {
-                reload: true,
-                finish_busy: true,
-                ..WorkerDone::default()
-            }));
-            if !open_after {
-                let _ = tx.send(Event::Worker(WorkerDone {
-                    finished: true,
-                    ..WorkerDone::default()
-                }));
-                return;
-            }
-            let opened = mux.open(&ctx, None);
-            let _ = tx.send(Event::Worker(WorkerDone {
-                alert: opened.as_ref().err().map(|err| err.to_string()),
-                exit: opened.is_ok() && exit_on_open,
-                finished: true,
-                ..WorkerDone::default()
-            }));
-        });
+        }
     }
 
     fn action_empty_archive(&mut self) {
