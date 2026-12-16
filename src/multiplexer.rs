@@ -68,12 +68,3 @@ pub trait Multiplexer: Send + Sync {
     /// End the session with this key.
     fn kill(&self, key: &str) -> Result<(), MultiplexerError>;
 }
-
-pub fn get_multiplexer(kind: MultiplexerKind) -> std::sync::Arc<dyn Multiplexer> {
-    match kind {
-        MultiplexerKind::Tmux => std::sync::Arc::new(crate::multiplexers::tmux::TmuxMultiplexer),
-        MultiplexerKind::Zellij => {
-            std::sync::Arc::new(crate::multiplexers::zellij::ZellijMultiplexer)
-        }
-    }
-}

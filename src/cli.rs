@@ -12,7 +12,8 @@ use crate::dates;
 use crate::errors::{CtxError, Result, msg};
 use crate::layout::accepted_keys;
 use crate::lifecycle::{self, Lifecycle};
-use crate::multiplexer::{Multiplexer, get_multiplexer};
+use crate::multiplexer::Multiplexer;
+use crate::multiplexers::get_multiplexer;
 use crate::repos;
 use crate::status;
 

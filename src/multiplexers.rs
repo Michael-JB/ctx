@@ -3,7 +3,7 @@ pub mod fake;
 pub mod tmux;
 pub mod zellij;
 
-use crate::multiplexer::MultiplexerError;
+use crate::multiplexer::{Multiplexer, MultiplexerError, MultiplexerKind};
 
 /// A failed multiplexer subprocess, kept structured so callers can match
 /// on the tool's own error text before folding it into a message.
@@ -22,6 +22,14 @@ impl From<CmdError> for MultiplexerError {
         } else {
             format!("{message}: {detail}")
         })
+    }
+}
+
+/// The backend of the given kind.
+pub fn get_multiplexer(kind: MultiplexerKind) -> std::sync::Arc<dyn Multiplexer> {
+    match kind {
+        MultiplexerKind::Tmux => std::sync::Arc::new(tmux::TmuxMultiplexer),
+        MultiplexerKind::Zellij => std::sync::Arc::new(zellij::ZellijMultiplexer),
     }
 }
 
