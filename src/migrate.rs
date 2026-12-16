@@ -242,12 +242,13 @@ mod tests {
 
     use super::*;
     use crate::claude_transcripts::{project_key, resolved};
+    use crate::config::fixtures::{TestEnv, test_env};
+    use crate::git::fixtures::origin_repo;
     use crate::repos;
-    use crate::testutil::{TestEnv, test_env};
 
     fn registered() -> TestEnv {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         env
     }

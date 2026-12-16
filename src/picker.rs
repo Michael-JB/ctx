@@ -216,7 +216,8 @@ pub fn run(cwd: &Path, theme: &Theme, command: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::test_env;
+    use crate::config::fixtures::test_env;
+    use crate::git::fixtures::origin_repo;
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -313,7 +314,7 @@ mod tests {
     #[test]
     fn the_command_runs_in_the_checkout_and_is_told_which() {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         crate::repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         let ctx = crate::lifecycle::create_context(&env.cfg, "origin", "feat", None).unwrap();
         let command: Vec<String> = ["sh", "-c", "echo \"$CTX_NAME $CTX_REPO $(pwd)\" > seen"]

@@ -37,12 +37,13 @@ pub fn available_update() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{git, test_env};
+    use crate::config::fixtures::test_env;
+    use crate::git::fixtures::{git, make_origin};
 
     #[test]
     fn the_highest_release_tag_wins() {
         let env = test_env();
-        let repo = env.make_origin("upstream", false);
+        let repo = make_origin(env.root(), "upstream", false);
         for tag in ["v1.2.3", "v1.10.0", "v2.0.0-rc1", "unrelated"] {
             git(&["tag", tag], &repo);
         }

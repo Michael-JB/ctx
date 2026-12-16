@@ -338,9 +338,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::config::fixtures::test_env;
     use crate::layout::{Pane, Split};
+    use crate::proc::fake_cli;
     use crate::proc::push_env;
-    use crate::testutil::test_env;
 
     fn ctx(repo: &str, name: &str) -> Context {
         Context {
@@ -467,7 +468,7 @@ mod tests {
             args = args_log.display(),
             env = env_log.display()
         );
-        let _guard = env.fake_cli("zellij", &script);
+        let _guard = fake_cli(env.root(), "zellij", &script);
         let _zellij = push_env("ZELLIJ", "0");
         let _session = push_env("ZELLIJ_SESSION_NAME", "elsewhere");
         let mux = ZellijMultiplexer::new(Node::Pane(Pane::default()));
@@ -503,7 +504,7 @@ mod tests {
              exit 0",
             args = args_log.display()
         );
-        let _guard = env.fake_cli("zellij", &script);
+        let _guard = fake_cli(env.root(), "zellij", &script);
         let mux = ZellijMultiplexer::new(Node::Pane(Pane::default()));
 
         mux.create(&ctx("repo", "a"), Some(&HashMap::new()))

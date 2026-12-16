@@ -532,12 +532,13 @@ pub fn prune_archive(cfg: &Config, now: SystemTime) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::fixtures::{TestEnv, test_env};
+    use crate::git::fixtures::{commit_file, git, origin_repo};
     use crate::repos;
-    use crate::testutil::{TestEnv, commit_file, git, test_env};
 
     fn registered() -> (TestEnv, PathBuf) {
         let env = test_env();
-        let origin = env.origin();
+        let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         (env, origin)
     }

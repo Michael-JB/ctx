@@ -334,6 +334,38 @@ fn parse_status(data: &Value) -> Result<Vec<StatusColumn>, ConfigError> {
 }
 
 #[cfg(test)]
+pub mod fixtures {
+    use std::path::Path;
+
+    use super::Config;
+
+    /// A config whose directories are in a new temporary directory.
+    pub struct TestEnv {
+        pub cfg: Config,
+        dir: tempfile::TempDir,
+    }
+
+    impl TestEnv {
+        /// The temporary directory. Tests may put their own files in it.
+        pub fn root(&self) -> &Path {
+            self.dir.path()
+        }
+    }
+
+    pub fn test_env() -> TestEnv {
+        let dir = tempfile::tempdir().expect("create test dir");
+        let cfg = Config {
+            contexts_dir: dir.path().join("contexts"),
+            repos_dir: dir.path().join("repos"),
+            legacy_archive_dir: dir.path().join("archive"),
+            env_dir: dir.path().join("env"),
+            ..Config::default()
+        };
+        TestEnv { cfg, dir }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::layout::Pane;
