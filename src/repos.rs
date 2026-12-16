@@ -139,7 +139,8 @@ fn check_repo_name(name: &str) -> Result<()> {
     if name.chars().all(|ch| ch == '.') || name == ".git" || name == ".ctx" {
         return msg(format!("repo name '{name}' is not a usable directory name"));
     }
-    // Directories with this suffix are contexts that are being deleted.
+    // XXX: Remove in 4.0. Only the migration mistakes such a repo's
+    // directory for a context that is being deleted.
     let deleting = crate::contexts::DELETING_SUFFIX;
     if name.ends_with(deleting) {
         return msg(format!("repo name '{name}' must not end with '{deleting}'"));

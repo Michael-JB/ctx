@@ -577,7 +577,7 @@ fn spawn_worker<F: FnOnce() + Send + 'static>(f: F) {
     std::thread::spawn(f);
 }
 
-/// Report a removal done as soon as the checkouts are renamed away, then
+/// Report a removal done as soon as the directories are renamed away, then
 /// delete them without holding the busy state. An early quit leaves the
 /// rest to the startup sweep.
 fn report_staged(tx: &Sender<Event>, staged: CtxResult<Vec<PathBuf>>) {
