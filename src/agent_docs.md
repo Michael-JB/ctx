@@ -40,11 +40,11 @@ the task yourself.
 If `--set` is rejected, let the user know that seeding requires a builtin pane
 in their ctx layout, and create the context unseeded.
 
-For work that belongs to no repo (an experiment, a throwaway script):
+`ctx new` also checks out the user's default repos (`ctx repo default`), if
+any are set. To get only the repos you name, or no repos at all, pass
+`--no-defaults`:
 
-    ctx new <name> --detach
-
-Takes `--set` and `--detach`.
+    ctx new <name> --no-defaults --detach
 
 Clean up after yourself: archive contexts with `ctx archive <name>` when you're
 done. Permanently delete a context with `ctx rm <name>`; do this only when
