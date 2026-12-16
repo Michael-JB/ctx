@@ -281,7 +281,7 @@ fn update_cell(rows: &mut [TableRow], key: &str, column: usize, cell: CellValue)
 }
 
 enum PromptKind {
-    NewName { repo: Option<String> },
+    NewName { repos: Vec<String> },
     NewBase { repo: String, name: String },
     AddRepo,
     AddRepoName { url: String },
@@ -299,10 +299,163 @@ enum ConfirmKind {
     ArchiveStale(Vec<Context>),
     Overwrite {
         existing: Context,
-        repo: Option<String>,
+        specs: Vec<contexts::RepoSpec>,
         name: String,
-        base: Option<String>,
     },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ChecklistStep {
+    Stay,
+    Accept,
+    Cancel,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChecklistLine {
+    Name,
+    AtCursor,
+    // A line that is not a name: the filter, or the number of names
+    // scrolled out of view.
+    Note,
+}
+
+/// A list of names with checkboxes, and a filter for long lists.
+struct Checklist {
+    title: &'static str,
+    items: Vec<(String, bool)>,
+    // An index into the names that match the filter.
+    cursor: usize,
+    filter: String,
+    filtering: bool,
+}
+
+impl Checklist {
+    fn new(title: &'static str, names: Vec<String>, ticked: &str) -> Checklist {
+        let cursor = names.iter().position(|name| name == ticked).unwrap_or(0);
+        Checklist {
+            title,
+            items: names
+                .into_iter()
+                .map(|name| {
+                    let checked = name == ticked;
+                    (name, checked)
+                })
+                .collect(),
+            cursor,
+            filter: String::new(),
+            filtering: false,
+        }
+    }
+
+    /// The indices of the items that match the filter.
+    fn visible(&self) -> Vec<usize> {
+        let filter = self.filter.to_lowercase();
+        (0..self.items.len())
+            .filter(|index| self.items[*index].0.to_lowercase().contains(&filter))
+            .collect()
+    }
+
+    fn checked(self) -> Vec<String> {
+        self.items
+            .into_iter()
+            .filter_map(|(name, checked)| checked.then_some(name))
+            .collect()
+    }
+
+    /// Change the filter. The cursor stays on its item if the item still
+    /// matches.
+    fn refilter(&mut self, change: impl FnOnce(&mut String)) {
+        let item = self.visible().get(self.cursor).copied();
+        change(&mut self.filter);
+        self.cursor = item
+            .and_then(|item| self.visible().iter().position(|index| *index == item))
+            .unwrap_or(0);
+    }
+
+    fn step(&mut self, rows: isize) {
+        let count = self.visible().len() as isize;
+        if count > 0 {
+            self.cursor = (self.cursor as isize + rows).rem_euclid(count) as usize;
+        }
+    }
+
+    fn key(&mut self, key: KeyEvent) -> ChecklistStep {
+        if self.filtering {
+            match key.code {
+                KeyCode::Esc => {
+                    self.filtering = false;
+                    self.refilter(String::clear);
+                }
+                KeyCode::Enter => self.filtering = false,
+                KeyCode::Backspace => self.refilter(|filter| {
+                    filter.pop();
+                }),
+                KeyCode::Down => self.step(1),
+                KeyCode::Up => self.step(-1),
+                KeyCode::Char(typed) => self.refilter(|filter| filter.push(typed)),
+                _ => {}
+            }
+            return ChecklistStep::Stay;
+        }
+        match key.code {
+            KeyCode::Esc if self.filter.is_empty() => return ChecklistStep::Cancel,
+            KeyCode::Esc => self.refilter(String::clear),
+            KeyCode::Char('q') => return ChecklistStep::Quit,
+            KeyCode::Enter => return ChecklistStep::Accept,
+            KeyCode::Char('/') => self.filtering = true,
+            KeyCode::Char(' ') => {
+                if let Some(item) = self.visible().get(self.cursor) {
+                    self.items[*item].1 = !self.items[*item].1;
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down | KeyCode::Tab => self.step(1),
+            KeyCode::Char('k') | KeyCode::Up | KeyCode::BackTab => self.step(-1),
+            _ => {}
+        }
+        ChecklistStep::Stay
+    }
+
+    /// The title, followed by the number of ticked names. Ticked names can
+    /// be scrolled or filtered out of view.
+    fn heading(&self) -> String {
+        let ticked = self.items.iter().filter(|(_, checked)| *checked).count();
+        format!("{} ({ticked})", self.title)
+    }
+
+    /// The lines to draw: the filter if one is set, then up to `window`
+    /// names around the cursor, with a note above and below giving the
+    /// number of names not shown.
+    fn lines(&self, window: usize) -> Vec<(String, ChecklistLine)> {
+        let mut lines = Vec::new();
+        if self.filtering || !self.filter.is_empty() {
+            lines.push((format!("/{}", self.filter), ChecklistLine::Note));
+        }
+        let visible = self.visible();
+        let first = (self.cursor + 1).saturating_sub(window);
+        let last = visible.len().min(first + window);
+        if first > 0 {
+            lines.push((format!("↑ {first} more"), ChecklistLine::Note));
+        }
+        for (row, item) in visible.iter().enumerate().take(last).skip(first) {
+            let (name, checked) = &self.items[*item];
+            let mark = if *checked { "x" } else { " " };
+            let kind = if row == self.cursor {
+                ChecklistLine::AtCursor
+            } else {
+                ChecklistLine::Name
+            };
+            lines.push((format!("[{mark}] {name}"), kind));
+        }
+        if last < visible.len() {
+            lines.push((
+                format!("↓ {} more", visible.len() - last),
+                ChecklistLine::Note,
+            ));
+        }
+        lines
+    }
 }
 
 enum Modal {
@@ -321,6 +474,7 @@ enum Modal {
     Help {
         panel: Panel,
     },
+    Checklist(Checklist),
     Confirm {
         message: String,
         confirm_label: &'static str,
@@ -386,8 +540,11 @@ pub struct CtxTui {
     // Alerts that arrived while a prompt or confirm was open; shown once
     // the popup closes (Textual stacked screens instead).
     pending_alerts: Vec<String>,
-    // The mirror refresh started by the last name prompt, keyed by repo.
-    prefetch: Option<(String, repos::Refresh)>,
+    // Mirror refreshes started when a new-context checklist was accepted,
+    // keyed by repo.
+    prefetch: contexts::Refreshes,
+    /// Registered repos, in the order the repos panel lists them.
+    repo_order: Vec<String>,
     workers: usize,
     // The newer release the version line points at, once one is known.
     update: Option<String>,
@@ -467,7 +624,8 @@ impl CtxTui {
             filter: None,
             modal: None,
             pending_alerts: Vec::new(),
-            prefetch: None,
+            prefetch: contexts::Refreshes::new(),
+            repo_order: Vec::new(),
             workers: 0,
             update: None,
             outcome: None,
@@ -589,6 +747,7 @@ impl CtxTui {
                 name.clone(),
             )
         });
+        self.repo_order = names.clone();
         for name in names {
             let label = if Some(&name) == default.as_ref() {
                 format!("{name} *")
@@ -922,7 +1081,6 @@ impl CtxTui {
             KeyCode::Char('/') => self.action_filter(),
             KeyCode::Char('n') if self.allow_mutation() => self.action_new(),
             KeyCode::Char('N') if self.allow_mutation() => self.action_new_from_base(),
-            KeyCode::Char('s') if self.allow_mutation() => self.action_scratch(),
             KeyCode::Enter => self.action_select(),
             _ => self.handle_panel_key(key),
         }
@@ -989,6 +1147,12 @@ impl CtxTui {
                     self.modal = Some(Modal::Help { panel });
                 }
                 _ => self.modal = Some(Modal::Help { panel }),
+            },
+            Modal::Checklist(mut list) => match list.key(key) {
+                ChecklistStep::Stay => self.modal = Some(Modal::Checklist(list)),
+                ChecklistStep::Accept => self.new_with(list.checked()),
+                ChecklistStep::Cancel => {}
+                ChecklistStep::Quit => self.quit = true,
             },
             Modal::Prompt {
                 title,
@@ -1197,7 +1361,8 @@ impl CtxTui {
         }
     }
 
-    /// The target repo: the hovered repo on the repos panel, else the default.
+    /// The repo a new context most likely wants: the hovered repo on the
+    /// repos panel, else the default.
     ///
     /// With no default set, fall back to the hovered row's repo.
     fn repo_for_new(&mut self) -> Option<String> {
@@ -1217,51 +1382,60 @@ impl CtxTui {
         self.repos.selected_key().map(str::to_string)
     }
 
-    fn name_prompt(&mut self, repo: Option<String>) {
+    fn name_prompt(&mut self, repos: Vec<String>) {
         let value = contexts::random_name(&self.cfg).unwrap_or_default();
-        let title = match &repo {
-            Some(repo) => format!("New context for {repo}"),
-            None => "New scratch context".to_string(),
+        let title = if repos.is_empty() {
+            "New context".to_string()
+        } else {
+            format!("New context for {}", repos.join(", "))
         };
         self.modal = Some(Modal::Prompt {
             title,
             placeholder: "name",
             input: Input::new(value),
             replace_on_type: true,
-            kind: PromptKind::NewName { repo },
+            kind: PromptKind::NewName { repos },
         });
     }
 
     fn action_new(&mut self) {
-        match self.repo_for_new() {
-            None => self.alert("no repos registered; press a to add one"),
-            Some(repo) => {
-                // Only a create running in this process can collect the
-                // refresh; one that exits to the CLI fetches for itself.
-                if self.mux.can_open_in_place() {
-                    self.prefetch(&repo);
-                }
-                self.name_prompt(Some(repo));
-            }
-        }
+        let Some(likely) = self.repo_for_new() else {
+            // No repo to tick, so the context is created without repos.
+            return self.name_prompt(Vec::new());
+        };
+        let names = self.repo_order.clone();
+        self.modal = Some(Modal::Checklist(Checklist::new(
+            "Repos for the new context",
+            names,
+            &likely,
+        )));
     }
 
-    fn action_scratch(&mut self) {
-        self.name_prompt(None);
+    /// The new-context checklist was accepted with `repos` ticked.
+    fn new_with(&mut self, repos: Vec<String>) {
+        // Only a create that runs in this process can use the refreshes.
+        // A create that exits to the CLI fetches on its own.
+        if self.mux.can_open_in_place() {
+            for repo in &repos {
+                self.prefetch(repo);
+            }
+        }
+        self.name_prompt(repos);
     }
 
     /// Refresh the mirror while the name is typed, so the fetch overlaps the
     /// typing instead of following it. A refresh still running is reused:
     /// two fetches into one mirror would trip over each other's ref locks.
     fn prefetch(&mut self, repo: &str) {
-        if let Some((current, refresh)) = &self.prefetch
-            && current == repo
-            && refresh.is_pending()
+        if self
+            .prefetch
+            .get(repo)
+            .is_some_and(|refresh| refresh.is_pending())
         {
             return;
         }
         let refresh = repos::Refresh::default();
-        self.prefetch = Some((repo.to_string(), refresh.clone()));
+        self.prefetch.insert(repo.to_string(), refresh.clone());
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         let repo = repo.to_string();
@@ -1277,28 +1451,27 @@ impl CtxTui {
 
     fn action_new_from_base(&mut self) {
         // The base prompt follows once the name is submitted.
-        match self.repo_for_new() {
-            None => self.alert("no repos registered; press a to add one"),
-            Some(repo) => {
-                self.name_prompt(Some(repo));
-                if let Some(Modal::Prompt { kind, .. }) = &mut self.modal {
-                    let PromptKind::NewName { repo: Some(repo) } =
-                        std::mem::replace(kind, PromptKind::AddRepo)
-                    else {
-                        return;
-                    };
-                    *kind = PromptKind::NewBase {
-                        repo,
-                        name: String::new(),
-                    };
-                }
-            }
+        let Some(repo) = self.repo_for_new() else {
+            return self.alert("no repos registered; press a to add one");
+        };
+        self.name_prompt(vec![repo.clone()]);
+        if let Some(Modal::Prompt { kind, .. }) = &mut self.modal {
+            *kind = PromptKind::NewBase {
+                repo,
+                name: String::new(),
+            };
         }
     }
 
     fn submit_prompt(&mut self, kind: PromptKind, value: String) {
         match kind {
-            PromptKind::NewName { repo } => self.create(repo, value, None),
+            PromptKind::NewName { repos } => {
+                let specs = repos
+                    .into_iter()
+                    .map(|repo| contexts::RepoSpec { repo, base: None })
+                    .collect();
+                self.create(specs, value)
+            }
             PromptKind::NewBase { repo, name } if name.is_empty() => {
                 // The first prompt of the from-base flow gathered the name;
                 // now ask for the base branch.
@@ -1310,7 +1483,13 @@ impl CtxTui {
                     kind: PromptKind::NewBase { repo, name: value },
                 });
             }
-            PromptKind::NewBase { repo, name } => self.create(Some(repo), name, Some(value)),
+            PromptKind::NewBase { repo, name } => {
+                let spec = contexts::RepoSpec {
+                    repo,
+                    base: Some(value),
+                };
+                self.create(vec![spec], name)
+            }
             PromptKind::Rename { ctx } => {
                 // Accepting the old name unchanged is a cancel.
                 if value == ctx.name {
@@ -1380,9 +1559,9 @@ impl CtxTui {
     }
 
     /// Ask before a new context takes a name that is still in use.
-    fn create(&mut self, repo: Option<String>, name: String, base: Option<String>) {
+    fn create(&mut self, specs: Vec<contexts::RepoSpec>, name: String) {
         let Ok(existing) = contexts::find_any(&self.cfg, &name) else {
-            self.create_over(None, repo, name, base);
+            self.create_over(None, specs, name);
             return;
         };
         let archived = contexts::is_archived(&self.cfg, &existing);
@@ -1399,9 +1578,8 @@ impl CtxTui {
             selected: 0,
             kind: ConfirmKind::Overwrite {
                 existing,
-                repo,
+                specs,
                 name,
-                base,
             },
         });
     }
@@ -1411,17 +1589,9 @@ impl CtxTui {
     fn create_over(
         &mut self,
         replace: Option<Context>,
-        repo: Option<String>,
+        specs: Vec<contexts::RepoSpec>,
         name: String,
-        base: Option<String>,
     ) {
-        let specs: Vec<contexts::RepoSpec> = repo
-            .into_iter()
-            .map(|repo| contexts::RepoSpec {
-                repo,
-                base: base.clone(),
-            })
-            .collect();
         if !self.mux.can_open_in_place() {
             if let Some(existing) = replace
                 && let Err(err) =
@@ -1434,7 +1604,7 @@ impl CtxTui {
             self.quit = true;
             return;
         }
-        let refreshes: contexts::Refreshes = self.prefetch.iter().cloned().collect();
+        let refreshes = self.prefetch.clone();
         self.start_busy(Panel::Contexts);
         let cfg = self.cfg.clone();
         let mux = self.mux.clone();
@@ -1733,10 +1903,9 @@ impl CtxTui {
             }
             ConfirmKind::Overwrite {
                 existing,
-                repo,
+                specs,
                 name,
-                base,
-            } => self.create_over(Some(existing), repo, name, base),
+            } => self.create_over(Some(existing), specs, name),
             ConfirmKind::EmptyArchive => {
                 self.start_busy(Panel::Archived);
                 let cfg = self.cfg.clone();
@@ -2176,7 +2345,6 @@ impl CtxTui {
                 ("p", "Archive stale"),
                 ("r", "Rename"),
                 ("n", "New context"),
-                ("s", "Scratch"),
                 ("/", "Filter"),
                 ("R", "Refresh"),
                 ("q", "Quit"),
@@ -2187,7 +2355,6 @@ impl CtxTui {
                 ("*", "Set default"),
                 ("d", "Remove repo"),
                 ("n", "New context"),
-                ("s", "Scratch"),
                 ("/", "Filter"),
                 ("R", "Refresh"),
                 ("q", "Quit"),
@@ -2201,7 +2368,6 @@ impl CtxTui {
                 ("e", "Empty"),
                 ("p", "Prune"),
                 ("n", "New context"),
-                ("s", "Scratch"),
                 ("/", "Filter"),
                 ("R", "Refresh"),
                 ("q", "Quit"),
@@ -2281,6 +2447,25 @@ impl CtxTui {
                     lines.push(Line::from(format!("{key}{fill}{desc}")));
                 }
                 (None, lines, false, None)
+            }
+            Modal::Checklist(list) => {
+                // Show as many names as fit on the screen, within limits.
+                let window = (area.height as usize).saturating_sub(12).clamp(5, 30);
+                let lines = list
+                    .lines(window)
+                    .into_iter()
+                    .map(|(text, kind)| {
+                        let style = match kind {
+                            ChecklistLine::Name => Style::default(),
+                            ChecklistLine::AtCursor => {
+                                Style::default().add_modifier(Modifier::REVERSED)
+                            }
+                            ChecklistLine::Note => Style::default().dim(),
+                        };
+                        Line::from(text).style(style)
+                    })
+                    .collect();
+                (Some(list.heading()), lines, false, None)
             }
             Modal::Confirm {
                 message,
@@ -2548,7 +2733,6 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
             ("o", "open the context's PRs in the browser"),
             ("n", "new context"),
             ("N", "new context from a base branch"),
-            ("s", "new scratch context"),
             ("d", "archive context"),
             ("D", "permanently delete context"),
             ("p", "archive all stale (dimmed) contexts"),
@@ -2557,7 +2741,6 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
         Panel::Repos => &[
             ("enter / n", "new context"),
             ("N", "new context from a base branch"),
-            ("s", "new scratch context"),
             ("a", "add repo"),
             ("*", "set / clear default repo"),
             ("d", "remove repo"),
@@ -2567,7 +2750,6 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
             ("u", "unarchive context"),
             ("n", "new context"),
             ("N", "new context from a base branch"),
-            ("s", "new scratch context"),
             ("d / D", "permanently delete context"),
             ("r", "rename context"),
             ("e", "empty the archive"),
@@ -3036,7 +3218,7 @@ mod tests {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         let name = match &app.modal {
             Some(Modal::Prompt { input, .. }) => input.value().to_string(),
             _ => panic!("expected the name prompt"),
@@ -3057,7 +3239,7 @@ mod tests {
         contexts::archive_context(&env.cfg, &create(&env, "origin", "pad")).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         for ch in "pad".chars() {
             app.key(KeyCode::Char(ch));
         }
@@ -3073,14 +3255,14 @@ mod tests {
     }
 
     #[test]
-    fn s_prompts_for_a_scratch_context() {
+    fn new_without_registered_repos_makes_a_context_holding_none() {
         let env = test_env();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('s'));
+        app.key(KeyCode::Char('n'));
         let name = match &app.modal {
             Some(Modal::Prompt { title, input, .. }) => {
-                assert_eq!(title, "New scratch context");
+                assert_eq!(title, "New context");
                 input.value().to_string()
             }
             _ => panic!("expected the name prompt"),
@@ -3093,12 +3275,173 @@ mod tests {
         assert_eq!(app.contexts.row_count(), 1);
     }
 
+    fn two_registered() -> TestEnv {
+        let (env, _origin) = registered();
+        let tool = env.make_origin("tool", false);
+        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        env
+    }
+
+    #[test]
+    fn new_asks_which_repos_with_the_likely_one_ticked() {
+        let env = two_registered();
+        let mut app = app(&env.cfg, TestMux::stub());
+        app.panel = Panel::Repos;
+        app.key(KeyCode::Char('j'));
+
+        app.key(KeyCode::Char('n'));
+
+        match &app.modal {
+            Some(Modal::Checklist(list)) => {
+                assert_eq!(
+                    list.items,
+                    [("origin".to_string(), false), ("tool".to_string(), true)]
+                );
+                assert_eq!(list.cursor, 1);
+            }
+            _ => panic!("expected the repo checklist"),
+        }
+    }
+
+    #[test]
+    fn ticked_repos_go_into_one_new_context() {
+        let env = two_registered();
+        let mut app = app(&env.cfg, TestMux::stub());
+        app.panel = Panel::Repos;
+
+        // origin is ticked already; move to tool and tick it too.
+        app.keys(&[KeyCode::Char('n'), KeyCode::Char('j'), KeyCode::Char(' ')]);
+        app.key(KeyCode::Enter);
+        let name = match &app.modal {
+            Some(Modal::Prompt { title, input, .. }) => {
+                assert_eq!(title, "New context for origin, tool");
+                input.value().to_string()
+            }
+            _ => panic!("expected the name prompt"),
+        };
+        app.key(KeyCode::Enter);
+        app.drain_idle();
+
+        let ctx = contexts::find_context(&env.cfg, &name).unwrap();
+        assert_eq!(ctx.repos(), "origin, tool");
+    }
+
+    #[test]
+    fn unticking_every_repo_makes_a_context_holding_none() {
+        let (env, _origin) = registered();
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.keys(&[KeyCode::Char('n'), KeyCode::Char(' '), KeyCode::Enter]);
+
+        match &app.modal {
+            Some(Modal::Prompt { title, .. }) => assert_eq!(title, "New context"),
+            _ => panic!("expected the name prompt"),
+        }
+    }
+
+    #[test]
+    fn escape_leaves_the_checklist_without_creating() {
+        let (env, _origin) = registered();
+        let mut app = app(&env.cfg, TestMux::stub());
+
+        app.keys(&[KeyCode::Char('n'), KeyCode::Esc]);
+
+        assert!(app.modal.is_none());
+        assert!(contexts::list_contexts(&env.cfg).is_empty());
+    }
+
+    const WINDOW: usize = 10;
+
+    fn checklist(count: usize) -> Checklist {
+        let names = (0..count).map(|index| format!("repo-{index:02}")).collect();
+        Checklist::new("Repos", names, "repo-00")
+    }
+
+    fn press(list: &mut Checklist, codes: &[KeyCode]) {
+        for code in codes {
+            list.key(KeyEvent::new(*code, KeyModifiers::NONE));
+        }
+    }
+
+    #[test]
+    fn a_long_checklist_scrolls_with_the_cursor() {
+        let mut list = checklist(50);
+        let note = |text: &str| (text.to_string(), ChecklistLine::Note);
+        let lines = list.lines(WINDOW);
+        assert_eq!(lines.len(), WINDOW + 1);
+        assert_eq!(lines.last().unwrap(), &note("↓ 40 more"));
+
+        press(&mut list, &[KeyCode::Char('j'); 14]);
+
+        let lines = list.lines(WINDOW);
+        assert_eq!(lines[0], note("↑ 5 more"));
+        assert_eq!(
+            lines[WINDOW],
+            ("[ ] repo-14".to_string(), ChecklistLine::AtCursor)
+        );
+        assert_eq!(lines.last().unwrap(), &note("↓ 35 more"));
+    }
+
+    #[test]
+    fn a_checklist_filter_narrows_and_keeps_ticks_out_of_view() {
+        let mut list = checklist(50);
+
+        press(
+            &mut list,
+            &[
+                KeyCode::Char('/'),
+                KeyCode::Char('4'),
+                KeyCode::Char('2'),
+                KeyCode::Enter,
+                KeyCode::Char(' '),
+            ],
+        );
+
+        assert_eq!(
+            list.lines(WINDOW),
+            [
+                ("/42".to_string(), ChecklistLine::Note),
+                ("[x] repo-42".to_string(), ChecklistLine::AtCursor)
+            ]
+        );
+        assert_eq!(list.heading(), "Repos (2)");
+        assert_eq!(list.checked(), ["repo-00", "repo-42"]);
+    }
+
+    #[test]
+    fn escape_drops_a_checklist_filter_before_it_cancels() {
+        let mut list = checklist(5);
+        press(
+            &mut list,
+            &[KeyCode::Char('/'), KeyCode::Char('3'), KeyCode::Enter],
+        );
+        let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+
+        assert_eq!(list.key(esc), ChecklistStep::Stay);
+        assert_eq!(list.lines(WINDOW).len(), 5);
+        // The cursor stays on the item it was on.
+        assert_eq!(list.lines(WINDOW)[3].1, ChecklistLine::AtCursor);
+        assert_eq!(list.key(esc), ChecklistStep::Cancel);
+    }
+
+    #[test]
+    fn letters_typed_into_a_checklist_filter_are_not_keys() {
+        let mut list = checklist(5);
+
+        press(
+            &mut list,
+            &[KeyCode::Char('/'), KeyCode::Char('q'), KeyCode::Char('j')],
+        );
+
+        assert_eq!(list.filter, "qj");
+    }
+
     #[test]
     fn typing_replaces_the_prefilled_name() {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         app.key(KeyCode::Char('x'));
 
         match &app.modal {
@@ -3475,7 +3818,7 @@ mod tests {
 
     /// Open the name prompt and submit `name` in place of the pre-fill.
     fn submit_new_name(app: &mut CtxTui, name: &str) {
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         app.key(KeyCode::Backspace);
         for c in name.chars() {
             app.key(KeyCode::Char(c));
@@ -3489,7 +3832,7 @@ mod tests {
         commit_file(&origin, "new.txt", "x\n");
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         app.drain_idle();
 
         let mirror = repos::repo_path(&env.cfg, "origin");
@@ -3497,9 +3840,9 @@ mod tests {
             crate::testutil::git(&["rev-parse", "main"], &mirror),
             crate::testutil::git(&["rev-parse", "main"], &origin)
         );
-        let (_, refresh) = app
+        let refresh = app
             .prefetch
-            .as_ref()
+            .get("origin")
             .expect("the refresh is kept for the create");
         assert!(refresh.wait().is_ok());
     }
@@ -3510,12 +3853,12 @@ mod tests {
         let mut app = app(&env.cfg, TestMux::stub());
         app.drain_idle();
         let pending = repos::Refresh::default();
-        app.prefetch = Some(("origin".to_string(), pending.clone()));
+        app.prefetch.insert("origin".to_string(), pending.clone());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
 
         assert_eq!(app.workers, 0, "no second fetch may start");
-        let (_, refresh) = app.prefetch.as_ref().unwrap();
+        let refresh = &app.prefetch["origin"];
         assert!(refresh.is_pending());
         // Unblock any waiter before the app is dropped.
         pending.finish(Ok(()));
@@ -3526,10 +3869,10 @@ mod tests {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
         let refresh = repos::Refresh::default();
-        app.prefetch = Some(("origin".to_string(), refresh.clone()));
+        app.prefetch.insert("origin".to_string(), refresh.clone());
 
         // The prompt reuses the pending refresh, which then fails mid-typing.
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         refresh.finish(crate::errors::msg("fetch failed"));
         app.keys(&[KeyCode::Backspace, KeyCode::Char('o'), KeyCode::Enter]);
         app.drain_idle();
@@ -4376,7 +4719,7 @@ mod tests {
     fn alerts_wait_for_an_open_prompt() {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         assert!(matches!(app.modal, Some(Modal::Prompt { .. })));
 
         app.handle(Event::Worker(WorkerDone {
@@ -4401,7 +4744,7 @@ mod tests {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         app.key(KeyCode::Backspace);
 
         match &app.modal {
@@ -4421,7 +4764,7 @@ mod tests {
         let (env, _origin) = registered();
         let mut app = app(&env.cfg, TestMux::stub());
 
-        app.key(KeyCode::Char('n'));
+        app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
         let before = match &app.modal {
             Some(Modal::Prompt { input, .. }) => input.value().to_string(),
             _ => panic!("expected the name prompt"),
