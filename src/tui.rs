@@ -1514,7 +1514,7 @@ impl CtxTui {
                 if value == ctx.name {
                     return;
                 }
-                let panel = if contexts::is_archived(&self.cfg, &ctx) {
+                let panel = if contexts::is_archived(&ctx) {
                     Panel::Archived
                 } else {
                     Panel::Contexts
@@ -1583,7 +1583,7 @@ impl CtxTui {
             self.create_over(None, specs, name);
             return;
         };
-        let archived = contexts::is_archived(&self.cfg, &existing);
+        let archived = contexts::is_archived(&existing);
         self.modal = Some(Modal::Confirm {
             message: format!(
                 "'{name}' is already used{}. Overwrite it?",
@@ -1712,7 +1712,7 @@ impl CtxTui {
             return;
         };
         if !self.mux.can_open_in_place() {
-            if let Err(err) = contexts::unarchive_context(&self.cfg, &ctx) {
+            if let Err(err) = contexts::unarchive_context(&ctx) {
                 self.alert(err.to_string());
                 return;
             }
@@ -1725,24 +1725,20 @@ impl CtxTui {
     }
 
     fn unarchive_worker(&mut self, ctx: Context, open_after: bool) {
-        let cfg = self.cfg.clone();
         let mux = self.mux.clone();
         let tx = self.tx.clone();
         let exit_on_open = self.exit_on_open;
         self.workers += 1;
         spawn_worker(move || {
-            let restored = match contexts::unarchive_context(&cfg, &ctx) {
-                Err(err) => {
-                    let _ = tx.send(Event::Worker(WorkerDone {
-                        finish_busy: true,
-                        alert: Some(err.to_string()),
-                        finished: true,
-                        ..WorkerDone::default()
-                    }));
-                    return;
-                }
-                Ok(restored) => restored,
-            };
+            if let Err(err) = contexts::unarchive_context(&ctx) {
+                let _ = tx.send(Event::Worker(WorkerDone {
+                    finish_busy: true,
+                    alert: Some(err.to_string()),
+                    finished: true,
+                    ..WorkerDone::default()
+                }));
+                return;
+            }
             let _ = tx.send(Event::Worker(WorkerDone {
                 reload: true,
                 finish_busy: true,
@@ -1755,7 +1751,7 @@ impl CtxTui {
                 }));
                 return;
             }
-            let opened = mux.open(&restored, None);
+            let opened = mux.open(&ctx, None);
             let _ = tx.send(Event::Worker(WorkerDone {
                 alert: opened.as_ref().err().map(|err| err.to_string()),
                 exit: opened.is_ok() && exit_on_open,
@@ -2638,7 +2634,7 @@ fn teardown(
     // kill is guaranteed to run. Kill even when the removal fails half-way;
     // the startup sweep finishes the removal.
     let removed = match mode {
-        Teardown::Archive => contexts::archive_context(cfg, ctx).map(|_| None),
+        Teardown::Archive => contexts::archive_context(ctx).map(|()| None),
         Teardown::Delete => contexts::stage_removal(ctx).map(Some),
         Teardown::Rename(name) => contexts::rename_context(cfg, ctx, &name).map(|_| None),
     };
@@ -3254,7 +3250,7 @@ mod tests {
     #[test]
     fn overwrite_prompt_names_an_archived_context_as_such() {
         let (env, _origin) = registered();
-        contexts::archive_context(&env.cfg, &create(&env, "origin", "pad")).unwrap();
+        contexts::archive_context(&create(&env, "origin", "pad")).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
@@ -3576,7 +3572,7 @@ mod tests {
         }
         let live = create(&env, "aaa", "live");
         contexts::backdate_touch(&live, Duration::from_secs(3_600));
-        contexts::archive_context(&env.cfg, &create(&env, "zzz", "gone")).unwrap();
+        contexts::archive_context(&create(&env, "zzz", "gone")).unwrap();
 
         let app = app(&env.cfg, TestMux::stub());
 
@@ -3845,7 +3841,7 @@ mod tests {
     fn archived_panel_shows_how_long_ago_it_was_archived() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        contexts::archive_context(&env.cfg, &ctx).unwrap();
+        contexts::archive_context(&ctx).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         let text = render(&mut app);
@@ -3857,7 +3853,8 @@ mod tests {
     #[test]
     fn the_archived_cell_keeps_up_with_the_clock_between_refreshes() {
         let (env, _origin) = registered();
-        let archived = contexts::archive_context(&env.cfg, &create(&env, "origin", "one")).unwrap();
+        let archived = create(&env, "origin", "one");
+        contexts::archive_context(&archived).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
         let stamp = contexts::archived_at(&archived).unwrap();
         let cell = &mut app.archived.rows[0].cells[2];
@@ -3873,7 +3870,7 @@ mod tests {
     fn delete_key_asks_for_confirmation() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        contexts::archive_context(&env.cfg, &ctx).unwrap();
+        contexts::archive_context(&ctx).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.panel = Panel::Archived;
@@ -4025,7 +4022,7 @@ mod tests {
     #[test]
     fn space_on_an_archived_context_unarchives_and_opens_it() {
         let (env, _origin) = registered();
-        contexts::archive_context(&env.cfg, &create(&env, "origin", "one")).unwrap();
+        contexts::archive_context(&create(&env, "origin", "one")).unwrap();
         let mux = TestMux::recording(None);
         let mut app = app(&env.cfg, mux.clone());
 
@@ -4041,7 +4038,7 @@ mod tests {
     fn overwriting_an_archived_name_deletes_the_archive() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        contexts::archive_context(&env.cfg, &ctx).unwrap();
+        contexts::archive_context(&ctx).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         submit_new_name(&mut app, "one");
@@ -4055,8 +4052,10 @@ mod tests {
     #[test]
     fn p_prunes_old_archived_contexts_after_confirming() {
         let (env, _origin) = registered();
-        let old = contexts::archive_context(&env.cfg, &create(&env, "origin", "old")).unwrap();
-        let fresh = contexts::archive_context(&env.cfg, &create(&env, "origin", "fresh")).unwrap();
+        let old = create(&env, "origin", "old");
+        contexts::archive_context(&old).unwrap();
+        let fresh = create(&env, "origin", "fresh");
+        contexts::archive_context(&fresh).unwrap();
         contexts::backdate_archived(&old, Duration::from_secs(31 * 86_400));
         let mut app = app(&env.cfg, TestMux::stub());
 
@@ -4105,6 +4104,24 @@ mod tests {
         assert_eq!(mux.calls(), [("kill".to_string(), "stale".to_string())]);
     }
 
+    /// Makes the context's state directory read-only until dropped, so
+    /// nothing can be written there.
+    struct StateLock(PathBuf);
+
+    fn lock_state(ctx: &Context) -> StateLock {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = contexts::meta_dir(&ctx.path);
+        std::fs::set_permissions(&meta, std::fs::Permissions::from_mode(0o555)).unwrap();
+        StateLock(meta)
+    }
+
+    impl Drop for StateLock {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
     #[test]
     fn p_archives_past_a_failure_and_names_it() {
         let (env, _origin) = registered();
@@ -4112,8 +4129,8 @@ mod tests {
         let clash = create(&env, "origin", "clash");
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
         contexts::backdate_touch(&clash, Duration::from_secs(2 * 86_400));
-        // An archive already holding the name makes archiving fail.
-        std::fs::create_dir_all(contexts::archive_path(&env.cfg, "clash")).unwrap();
+        // Archiving fails when the marker cannot be written.
+        let _locked = lock_state(&clash);
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.key(KeyCode::Char('p'));
@@ -4144,7 +4161,7 @@ mod tests {
     #[test]
     fn p_does_nothing_when_no_archive_is_old_enough() {
         let (env, _origin) = registered();
-        contexts::archive_context(&env.cfg, &create(&env, "origin", "fresh")).unwrap();
+        contexts::archive_context(&create(&env, "origin", "fresh")).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.panel = Panel::Archived;
@@ -4252,7 +4269,7 @@ mod tests {
     #[test]
     fn renaming_an_archived_context_keeps_it_archived() {
         let (env, _origin) = registered();
-        contexts::archive_context(&env.cfg, &create(&env, "origin", "one")).unwrap();
+        contexts::archive_context(&create(&env, "origin", "one")).unwrap();
         let mut app = app(&env.cfg, TestMux::stub());
 
         app.panel = Panel::Archived;
@@ -4475,22 +4492,14 @@ mod tests {
                 ("kill".to_string(), "one".to_string()),
             ]
         );
-        // Killing our own session ends the process, so the move must have
-        // landed by the time the kill happens.
-        assert_eq!(
-            mux.state.lock().unwrap().path_present_at_kill,
-            Some(false),
-            "the move must come before the kill"
-        );
         assert!(contexts::find_archived(&env.cfg, "one").is_ok());
     }
 
     #[test]
-    fn archiving_kills_the_session_even_when_the_move_fails() {
+    fn archiving_kills_the_session_even_when_it_fails() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
-        // An occupied archive path fails the move before anything happens.
-        std::fs::create_dir_all(env.cfg.archive_dir.join("one")).unwrap();
+        let _locked = lock_state(&ctx);
         let mux = TestMux::recording(None);
         let mut app = app(&env.cfg, mux.clone());
 

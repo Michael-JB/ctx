@@ -140,7 +140,11 @@ impl Default for Theme {
 pub struct Config {
     pub contexts_dir: PathBuf,
     pub repos_dir: PathBuf,
-    pub archive_dir: PathBuf,
+    /// Where archived contexts were kept before archiving stopped moving
+    /// them. Only the migration reads it.
+    ///
+    /// XXX: Remove in 4.0, with the migration.
+    pub legacy_archive_dir: PathBuf,
     /// Directory with one `<repo>.sh` environment file per repo.
     pub env_dir: PathBuf,
     pub branch_prefix: String,
@@ -159,7 +163,7 @@ impl Default for Config {
         Config {
             contexts_dir: data.join("contexts"),
             repos_dir: data.join("repos"),
-            archive_dir: data.join("archive"),
+            legacy_archive_dir: data.join("archive"),
             // In the same directory as the config file.
             env_dir: config_path().with_file_name("env"),
             branch_prefix: String::new(),
@@ -191,7 +195,7 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
         cfg.repos_dir = expand_user(&coerce_string(value));
     }
     if let Some(value) = data.get("archive_dir") {
-        cfg.archive_dir = expand_user(&coerce_string(value));
+        cfg.legacy_archive_dir = expand_user(&coerce_string(value));
     }
     if let Some(value) = data.get("branch_prefix") {
         cfg.branch_prefix = coerce_string(value);
@@ -397,10 +401,10 @@ mod tests {
     }
 
     #[test]
-    fn archive_dir_override_expands_user() {
+    fn archive_dir_is_kept_for_the_migration() {
         let cfg = load("archive_dir = \"~/archive\"").unwrap();
 
-        assert_eq!(cfg.archive_dir, home().join("archive"));
+        assert_eq!(cfg.legacy_archive_dir, home().join("archive"));
     }
 
     #[test]
