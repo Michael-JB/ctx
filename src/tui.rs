@@ -290,8 +290,7 @@ enum PromptKind {
 }
 
 enum ConfirmKind {
-    DeleteLive(Context),
-    DeleteArchived(Context),
+    Delete(Context),
     RemoveRepo(String),
     EmptyArchive,
     Prune,
@@ -1787,18 +1786,18 @@ impl CtxTui {
             Panel::Repos => self.delete_repo_prompt(),
             Panel::Archived => {
                 if let Some(ctx) = self.selected_archived() {
-                    self.confirm_delete(ctx, false);
+                    self.confirm_delete(ctx);
                 }
             }
             Panel::Contexts => {
                 if let Some(ctx) = self.selected_context() {
-                    self.confirm_delete(ctx, true);
+                    self.confirm_delete(ctx);
                 }
             }
         }
     }
 
-    fn confirm_delete(&mut self, ctx: Context, live: bool) {
+    fn confirm_delete(&mut self, ctx: Context) {
         let mut problems = Vec::new();
         for checkout in &ctx.checkouts {
             if checkout::is_dirty(&checkout.path).unwrap_or(false) {
@@ -1827,11 +1826,7 @@ impl CtxTui {
             message,
             confirm_label: label,
             selected: 0,
-            kind: if live {
-                ConfirmKind::DeleteLive(ctx)
-            } else {
-                ConfirmKind::DeleteArchived(ctx)
-            },
+            kind: ConfirmKind::Delete(ctx),
         });
     }
 
@@ -1849,18 +1844,9 @@ impl CtxTui {
 
     fn confirm(&mut self, kind: ConfirmKind) {
         match kind {
-            ConfirmKind::DeleteLive(ctx) => {
-                self.start_busy(Panel::Contexts);
+            ConfirmKind::Delete(ctx) => {
+                self.start_busy(self.panel);
                 self.teardown_worker(ctx, Teardown::Delete);
-            }
-            ConfirmKind::DeleteArchived(ctx) => {
-                self.start_busy(Panel::Archived);
-                let tx = self.tx.clone();
-                self.workers += 1;
-                spawn_worker(move || {
-                    let staged = contexts::stage_removal(&ctx).map(|doomed| vec![doomed]);
-                    report_staged(&tx, staged);
-                });
             }
             ConfirmKind::RemoveRepo(name) => {
                 self.start_busy(Panel::Repos);
