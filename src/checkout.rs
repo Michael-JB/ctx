@@ -137,3 +137,49 @@ pub fn unpushed_count(path: &Path, timeout: Duration) -> usize {
     .and_then(|count| count.parse().ok())
     .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::fixtures::commit_file;
+    use crate::lifecycle::fixtures::one_context;
+
+    #[test]
+    fn a_fresh_checkout_is_clean() {
+        let (_env, ctx) = one_context();
+        let path = &ctx.checkouts[0].path;
+
+        assert!(!is_dirty(path).unwrap());
+        assert_eq!(unpushed_commits(path).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_uncommitted_file_makes_the_checkout_dirty() {
+        let (_env, ctx) = one_context();
+        let path = &ctx.checkouts[0].path;
+
+        std::fs::write(path.join("scratch.txt"), "x\n").unwrap();
+
+        assert!(is_dirty(path).unwrap());
+    }
+
+    #[test]
+    fn a_local_commit_counts_as_unpushed() {
+        let (_env, ctx) = one_context();
+        let path = &ctx.checkouts[0].path;
+
+        commit_file(path, "work.txt", "x\n");
+
+        assert_eq!(unpushed_commits(path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn current_branch_tolerates_a_damaged_checkout() {
+        // A context whose removal was interrupted must not break listings.
+        let (_env, ctx) = one_context();
+        let path = &ctx.checkouts[0].path;
+        std::fs::remove_file(path.join(".git").join("HEAD")).unwrap();
+
+        assert_eq!(current_branch(path), "");
+    }
+}

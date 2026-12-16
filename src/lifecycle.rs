@@ -418,6 +418,14 @@ pub mod fixtures {
         Lifecycle::new(cfg, &mux).add_repos(ctx, specs, refreshes)
     }
 
+    /// A test config with the repo `origin` registered and the context
+    /// `feat`, which has a checkout of it.
+    pub fn one_context() -> (crate::config::fixtures::TestEnv, Context) {
+        let (env, _origin) = crate::repos::fixtures::registered();
+        let ctx = create_context(&env.cfg, "origin", "feat", None).unwrap();
+        (env, ctx)
+    }
+
     /// A context with one repo.
     pub fn create_context(
         cfg: &Config,

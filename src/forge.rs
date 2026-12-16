@@ -129,6 +129,7 @@ fn host(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lifecycle::fixtures::one_context;
     use crate::proc::fake_cli;
 
     const TIMEOUT: Duration = Duration::from_secs(2);
@@ -211,5 +212,32 @@ mod tests {
         assert_eq!(status, Some(PrState::Failing));
         let call = std::fs::read_to_string(log).unwrap();
         assert!(call.contains("owner=jane") && call.contains("branch=main"));
+    }
+
+    #[test]
+    fn pr_status_combines_the_query_fields() {
+        let (env, ctx) = one_context();
+        let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
+
+        assert_eq!(
+            pr_status(&ctx.checkouts[0].path, TIMEOUT),
+            Some(PrState::Failing)
+        );
+    }
+
+    #[test]
+    fn pr_status_without_a_pr_is_empty() {
+        let (env, ctx) = one_context();
+        let _gh = fake_cli(env.root(), "gh", "exit 0");
+
+        assert_eq!(pr_status(&ctx.checkouts[0].path, TIMEOUT), None);
+    }
+
+    #[test]
+    fn pr_swallows_gh_failures() {
+        let (env, ctx) = one_context();
+        let _gh = fake_cli(env.root(), "gh", "exit 1");
+
+        assert_eq!(pr_status(&ctx.checkouts[0].path, TIMEOUT), None);
     }
 }
