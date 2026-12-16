@@ -477,7 +477,14 @@ fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Res
             deps.lifecycle()
                 .open(&ctx, lifecycle::Launch::Resume, || {})?;
         }
-        Some(crate::tui::Request::New { repos, name }) => {
+        Some(crate::tui::Request::New {
+            replace,
+            repos,
+            name,
+        }) => {
+            if let Some(deletion) = replace {
+                deps.lifecycle().finish_delete(deletion, || {})?;
+            }
             create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
         }
         None => {}
@@ -1288,6 +1295,34 @@ mod tests {
 
         assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
         assert_eq!(mux.opened(), ["feat"]);
+    }
+
+    #[test]
+    fn the_tui_s_request_to_replace_a_context_deletes_the_old_one_first() {
+        let (_env, deps, mux) = registered();
+        let old = create(&deps, "feat");
+        mux.state().running.push("feat".to_string());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io {
+            out: &mut out,
+            err: &mut err,
+        };
+        let request = crate::tui::Request::New {
+            replace: Some(deps.lifecycle().begin_delete(&old).unwrap()),
+            repos: vec![lifecycle::RepoSpec {
+                repo: "origin".to_string(),
+                base: None,
+            }],
+            name: "feat".to_string(),
+        };
+
+        fulfil(&deps, &mut io, Some(request)).unwrap();
+
+        assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
+        assert_eq!(mux.killed(), ["feat"]);
+        assert_eq!(mux.opened(), ["feat"]);
+        let left = std::fs::read_dir(&deps.cfg.contexts_dir).unwrap().count();
+        assert_eq!(left, 1);
     }
 
     #[test]
