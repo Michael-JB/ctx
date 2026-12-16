@@ -2582,22 +2582,21 @@ fn teardown(
     ctx: &Context,
     mode: Teardown,
 ) -> CtxResult<Option<PathBuf>> {
-    if mux.exists(ctx) && mux.is_current(ctx) {
-        // Killing our own session takes the TUI (and the client) down with
-        // it, so land the client elsewhere first.
-        switch_away(cfg, mux, ctx);
-    }
-    // Kill last: killing our own session ends the TUI, so nothing after the
-    // kill is guaranteed to run. Kill even when the removal fails half-way;
-    // the startup sweep finishes the removal.
     let removed = match mode {
         Teardown::Archive => contexts::archive_context(ctx).map(|()| None),
         Teardown::Delete => contexts::stage_removal(ctx).map(Some),
-    };
+    }?;
     if mux.exists(ctx) {
+        if mux.is_current(ctx) {
+            // Killing our own session takes the TUI (and the client) down
+            // with it, so land the client elsewhere first.
+            switch_away(cfg, mux, ctx);
+        }
+        // Kill last: killing our own session ends the TUI, so nothing after
+        // the kill is guaranteed to run.
         mux.kill(ctx)?;
     }
-    removed
+    Ok(removed)
 }
 
 /// Re-point the client at the most recent other running session.
@@ -4439,7 +4438,7 @@ mod tests {
     }
 
     #[test]
-    fn archiving_kills_the_session_even_when_it_fails() {
+    fn a_failed_archive_keeps_the_session() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         let _locked = lock_state(&ctx);
@@ -4449,8 +4448,8 @@ mod tests {
         app.teardown_worker(ctx.clone(), Teardown::Archive);
         app.drain_idle();
 
-        assert_eq!(mux.calls(), [("kill".to_string(), "one".to_string())]);
-        assert!(ctx.path.exists());
+        assert!(mux.calls().is_empty());
+        assert!(contexts::find_context(&env.cfg, "one").is_ok());
     }
 
     #[test]
