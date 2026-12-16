@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::checkout;
 use crate::config::{Config, StatusBuiltin, StatusColumn, StatusSource};
 use crate::contexts::{self, Checkout, Context};
 use crate::forge;
@@ -224,22 +225,19 @@ pub fn column_status(
 
 /// Compact git state: `*` for uncommitted changes, `↑n` for unpushed commits.
 pub fn git_state(target: Target) -> String {
+    let path = &target.checkout.path;
     // Both probes can idle up to the timeout; overlap them.
-    let git = |args: &[&str]| crate::git::first_line(args, &target.checkout.path, TIMEOUT);
     let (dirty, unpushed) = std::thread::scope(|scope| {
-        let dirty = scope.spawn(carry_env(|| git(&["status", "--porcelain"])));
-        let unpushed = git(&["rev-list", "--count", "--branches", "--not", "--remotes"]);
-        (dirty.join().unwrap_or(None), unpushed)
+        let dirty = scope.spawn(carry_env(|| checkout::looks_dirty(path, TIMEOUT)));
+        let unpushed = checkout::unpushed_count(path, TIMEOUT);
+        (dirty.join().unwrap_or(false), unpushed)
     });
     let mut parts = Vec::new();
-    if dirty.is_some_and(|out| !out.is_empty()) {
+    if dirty {
         parts.push("*".to_string());
     }
-    if let Some(count) = unpushed
-        && !count.is_empty()
-        && count != "0"
-    {
-        parts.push(format!("↑{count}"));
+    if unpushed > 0 {
+        parts.push(format!("↑{unpushed}"));
     }
     parts.join(" ")
 }

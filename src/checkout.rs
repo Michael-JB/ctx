@@ -1,6 +1,7 @@
 //! Checkouts: full clones of registered repos, and git queries on them.
 
 use std::path::Path;
+use std::time::Duration;
 
 use crate::config::Config;
 use crate::errors::{Result, msg};
@@ -103,17 +104,36 @@ pub fn current_branch(path: &Path) -> String {
         .to_string()
 }
 
+const DIRTY: &[&str] = &["status", "--porcelain"];
+// Commits on a local branch that no remote branch has.
+const UNPUSHED: &[&str] = &["--branches", "--not", "--remotes"];
+
 pub fn is_dirty(path: &Path) -> Result<bool> {
-    Ok(!git(&["status", "--porcelain"], Some(path))?.is_empty())
+    Ok(!git(DIRTY, Some(path))?.is_empty())
 }
 
 pub fn unpushed_commits(path: &Path) -> Result<Vec<String>> {
-    let out = git(
-        &["log", "--branches", "--not", "--remotes", "--oneline"],
-        Some(path),
-    )?;
+    let out = git(&[&["log", "--oneline"], UNPUSHED].concat(), Some(path))?;
     if out.is_empty() {
         return Ok(Vec::new());
     }
     Ok(out.lines().map(str::to_string).collect())
+}
+
+/// `is_dirty` for a display that must stay quick: a git call that fails
+/// or takes longer than `timeout` reads as clean.
+pub fn looks_dirty(path: &Path, timeout: Duration) -> bool {
+    crate::git::first_line(DIRTY, path, timeout).is_some()
+}
+
+/// The number of `unpushed_commits` for a display that must stay quick: a
+/// git call that fails or takes longer than `timeout` reads as none.
+pub fn unpushed_count(path: &Path, timeout: Duration) -> usize {
+    crate::git::first_line(
+        &[&["rev-list", "--count"], UNPUSHED].concat(),
+        path,
+        timeout,
+    )
+    .and_then(|count| count.parse().ok())
+    .unwrap_or(0)
 }
