@@ -5,6 +5,7 @@
 //! one test set for its own thread, because tests share the process.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::Command;
 
 /// A command for `program`.
@@ -45,6 +46,38 @@ pub(crate) fn env_vars() -> BTreeMap<String, String> {
     #[cfg(test)]
     test_env::overlay(&mut env);
     env
+}
+
+/// The home directory of a passwd entry produced by `lookup`.
+///
+/// getpwnam/getpwuid share a static buffer; ctx only calls them from these
+/// rare fallbacks, never concurrently with themselves in practice.
+fn passwd_home(lookup: impl FnOnce() -> *mut libc::passwd) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let entry = lookup();
+    if entry.is_null() {
+        return None;
+    }
+    let dir = unsafe { (*entry).pw_dir };
+    if dir.is_null() {
+        return None;
+    }
+    let bytes = unsafe { std::ffi::CStr::from_ptr(dir) }.to_bytes();
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+}
+
+pub(crate) fn user_home(user: &str) -> Option<PathBuf> {
+    let name = std::ffi::CString::new(user).ok()?;
+    passwd_home(|| unsafe { libc::getpwnam(name.as_ptr()) })
+}
+
+/// $HOME, falling back to the pwd database like Python's Path.home().
+pub(crate) fn home() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        return PathBuf::from(home);
+    }
+    passwd_home(|| unsafe { libc::getpwuid(libc::getuid()) }).unwrap_or_else(|| PathBuf::from("/"))
 }
 
 /// POSIX shell quoting with Python shlex.quote's exact output shape.

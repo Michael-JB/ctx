@@ -4,6 +4,8 @@ use std::time::SystemTime;
 
 use clap::{Args, Parser, Subcommand};
 
+use crate::builtins::claude::trust as claude_trust;
+use crate::claude_hook;
 use crate::config::{Config, ConfigError, load_config};
 use crate::contexts;
 use crate::dates;
@@ -13,7 +15,6 @@ use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::{Multiplexer, get_multiplexer};
 use crate::repos;
 use crate::status;
-use crate::{claude_hook, claude_trust};
 
 /// Injectable dependencies shared by all commands.
 pub struct Deps {

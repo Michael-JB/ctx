@@ -1,5 +1,8 @@
 //! The `claude` builtin: Claude Code in a pane.
 
+pub mod transcripts;
+pub mod trust;
+
 use std::path::{Path, PathBuf};
 
 use super::{Builtin, Launch, Place};
@@ -63,11 +66,11 @@ impl Builtin for Claude {
             .iter()
             .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone()))
             .collect();
-        crate::claude_trust::trust(&resolved);
+        trust::trust(&resolved);
     }
 
     fn directory_moved(&self, from: &Path, to: &Path) {
-        crate::claude_transcripts::relocate(from, to);
+        transcripts::relocate(from, to);
     }
 }
 

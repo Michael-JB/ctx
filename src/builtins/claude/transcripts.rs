@@ -22,7 +22,7 @@ fn projects_dir_from(config_dir: Option<&str>, home: &Path) -> PathBuf {
 
 fn projects_dir() -> PathBuf {
     let config_dir = env_var("CLAUDE_CONFIG_DIR");
-    projects_dir_from(config_dir.as_deref(), &crate::config::home())
+    projects_dir_from(config_dir.as_deref(), &crate::proc::home())
 }
 
 // XXX: A name over 200 characters is cut short by Claude Code and given a

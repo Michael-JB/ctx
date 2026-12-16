@@ -19,7 +19,7 @@ fn config_file_from(config_dir: Option<&str>, home: &Path) -> PathBuf {
 
 fn config_file() -> PathBuf {
     let config_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
-    config_file_from(config_dir.as_deref(), &crate::config::home())
+    config_file_from(config_dir.as_deref(), &crate::proc::home())
 }
 
 /// Record `dirs` as trusted in Claude Code's user config.
