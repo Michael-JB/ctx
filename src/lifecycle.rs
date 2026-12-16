@@ -297,12 +297,7 @@ impl<'a> Lifecycle<'a> {
             if spec.repo.is_empty() || spec.base.as_deref() == Some("") {
                 return msg("a repo is written <repo> or <repo>@<branch>, with neither part empty");
             }
-            if !repos::repo_path(self.cfg, &spec.repo).exists() {
-                return msg(format!(
-                    "repo '{}' is not registered (ctx repo add <url>)",
-                    spec.repo
-                ));
-            }
+            repos::registered(self.cfg, &spec.repo)?;
             if specs[..index].iter().any(|other| other.repo == spec.repo) {
                 return msg(format!("repo '{}' is given twice", spec.repo));
             }

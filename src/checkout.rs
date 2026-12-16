@@ -17,12 +17,7 @@ pub fn clone(
     base: Option<&str>,
     refresh: Option<&repos::Refresh>,
 ) -> Result<()> {
-    let mirror = repos::repo_path(cfg, repo);
-    if !mirror.exists() {
-        return msg(format!(
-            "repo '{repo}' is not registered (ctx repo add <url>)"
-        ));
-    }
+    let mirror = repos::registered(cfg, repo)?;
     let (base, fetch_base) = match base {
         None => {
             match refresh {
