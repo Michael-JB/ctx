@@ -11,6 +11,7 @@
 use std::io::Write;
 
 use crate::layout::{Node, Pane, Split};
+use crate::proc::quote;
 
 // XXX Assumes $SHELL is a POSIX-family shell that runs its prompt hooks
 // before the first read from a non-tty stdin (holds for zsh and bash;
@@ -32,18 +33,6 @@ esac
 # (anything on Node) deaf to input.
 exec "$shell" "$@" 9<&0 <<'CTX_PANE_COMMAND'
 "#;
-
-/// POSIX shell quoting with Python shlex.quote's exact output shape.
-pub fn quote(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-    let safe = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
-    if s.chars().all(safe) {
-        return s.to_string();
-    }
-    format!("'{}'", s.replace('\'', r#"'"'"'"#))
-}
 
 fn launcher(command: &str) -> std::io::Result<String> {
     let mut file = tempfile::Builder::new()
@@ -160,13 +149,5 @@ mod tests {
         let second = via_shell(&command_pane("nvim")).unwrap();
 
         assert_ne!(first, second);
-    }
-
-    #[test]
-    fn quote_matches_python_shlex() {
-        assert_eq!(quote(""), "''");
-        assert_eq!(quote("plain-word_1.txt"), "plain-word_1.txt");
-        assert_eq!(quote("two words"), "'two words'");
-        assert_eq!(quote("it's"), r#"'it'"'"'s'"#);
     }
 }

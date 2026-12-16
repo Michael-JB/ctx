@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use toml::{Table, Value};
 
+use crate::builtins::{self, Builtin, Launch, Place};
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("{0}")]
 pub struct LayoutError(pub String);
@@ -37,7 +39,7 @@ impl SplitDirection {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pane {
     pub command: Option<String>, // None means a plain shell (unless a builtin is set)
-    pub builtin: Option<PaneBuiltin>, // a builtin standing in for a command
+    pub builtin: Option<&'static dyn Builtin>, // a builtin standing in for a command
     pub args: Option<String>,    // extra flags appended to a builtin's command
     // The pane's command runs in one checkout of the context at a time,
     // not in the context's directory.
@@ -55,35 +57,6 @@ pub struct Split {
 pub enum Node {
     Pane(Pane),
     Split(Split),
-}
-
-/// A pane whose command ctx composes itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PaneBuiltin {
-    Claude,
-}
-
-impl PaneBuiltin {
-    const ALL: &[(&str, PaneBuiltin)] = &[("claude", PaneBuiltin::Claude)];
-
-    pub fn parse(raw: &str) -> Option<PaneBuiltin> {
-        Self::ALL
-            .iter()
-            .find(|(name, _)| *name == raw)
-            .map(|(_, builtin)| *builtin)
-    }
-
-    pub fn names() -> String {
-        let names: Vec<&str> = Self::ALL.iter().map(|(name, _)| *name).collect();
-        names.join(", ")
-    }
-
-    /// The keys of the values the builtin takes when a context is created.
-    pub fn keys(self) -> &'static [&'static str] {
-        match self {
-            PaneBuiltin::Claude => &["prompt"],
-        }
-    }
 }
 
 pub fn default_layout() -> Node {
@@ -173,12 +146,12 @@ fn parse_node(data: &Table) -> Result<Node, LayoutError> {
     }
     let builtin = match data.get("builtin").map(coerce_string) {
         None => None,
-        Some(raw) => match PaneBuiltin::parse(&raw) {
+        Some(raw) => match builtins::find(&raw) {
             Some(builtin) => Some(builtin),
             None => {
                 return Err(LayoutError(format!(
                     "unknown pane builtin '{raw}' (supported: {})",
-                    PaneBuiltin::names()
+                    builtins::names()
                 )));
             }
         },
@@ -228,15 +201,59 @@ pub fn accepted_keys(node: &Node) -> HashSet<&'static str> {
 }
 
 /// The builtins the layout's panes use.
-pub fn builtins_used(node: &Node) -> HashSet<PaneBuiltin> {
+pub fn builtins_used(node: &Node) -> Vec<&'static dyn Builtin> {
+    let mut used: Vec<&'static dyn Builtin> = Vec::new();
+    let mut panes = vec![node];
+    while let Some(node) = panes.pop() {
+        match node {
+            Node::Pane(pane) => {
+                if let Some(builtin) = pane.builtin
+                    && !used.contains(&builtin)
+                {
+                    used.push(builtin);
+                }
+            }
+            Node::Split(split) => panes.extend(&split.panes),
+        }
+    }
+    used
+}
+
+/// Replace builtin and repo-scoped panes with plain command panes for
+/// a session in `place`.
+pub fn resolve_layout(node: &Node, launch: Launch, place: &Place) -> Node {
     match node {
-        Node::Pane(pane) => pane.builtin.into_iter().collect(),
-        Node::Split(split) => split.panes.iter().flat_map(builtins_used).collect(),
+        Node::Pane(pane) => {
+            let command = match (&pane.builtin, &pane.command) {
+                (Some(builtin), _) => builtin.command(pane.args.as_deref(), launch, place),
+                // The pane runs the picker, and the picker runs the command.
+                (None, Some(command)) if pane.repo_scoped => {
+                    format!("ctx internal in-repo -- {command}")
+                }
+                _ => return node.clone(),
+            };
+            Node::Pane(Pane {
+                command: Some(command),
+                focus: pane.focus,
+                ..Pane::default()
+            })
+        }
+        Node::Split(split) => Node::Split(Split {
+            direction: split.direction,
+            panes: split
+                .panes
+                .iter()
+                .map(|pane| resolve_layout(pane, launch, place))
+                .collect(),
+        }),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::path::PathBuf;
+
     use super::*;
 
     fn parse(text: &str) -> Result<Node, LayoutError> {
@@ -314,7 +331,7 @@ mod tests {
         assert_eq!(
             node,
             Node::Pane(Pane {
-                builtin: Some(crate::layout::PaneBuiltin::Claude),
+                builtin: builtins::find("claude"),
                 args: Some("--model opus".to_string()),
                 focus: true,
                 ..Pane::default()
@@ -375,7 +392,7 @@ mod tests {
 
     fn builtin_pane(builtin: &str, args: Option<&str>, focus: bool) -> Node {
         Node::Pane(Pane {
-            builtin: PaneBuiltin::parse(builtin),
+            builtin: builtins::find(builtin),
             args: args.map(str::to_string),
             focus,
             ..Pane::default()
@@ -436,6 +453,99 @@ mod tests {
             ],
         });
 
-        assert_eq!(builtins_used(&node), HashSet::from([PaneBuiltin::Claude]));
+        assert_eq!(builtins_used(&node), [builtins::find("claude").unwrap()]);
+    }
+
+    /// A builtin that prints what it is given.
+    struct Echo;
+
+    impl Builtin for Echo {
+        fn name(&self) -> &'static str {
+            "echo"
+        }
+
+        fn command(&self, args: Option<&str>, launch: Launch, place: &Place) -> String {
+            let mut words = vec!["echo".to_string()];
+            words.extend(args.map(str::to_string));
+            match launch {
+                Launch::Fresh(values) => words.extend(values.get("word").cloned()),
+                Launch::Resume => words.push("again".to_string()),
+            }
+            words.extend(place.checkouts.iter().map(|dir| dir.display().to_string()));
+            words.join(" ")
+        }
+    }
+
+    /// A context directory with one checkout per repo.
+    fn place(repos: &[&str]) -> Place {
+        let dir = PathBuf::from("/w/feat");
+        Place {
+            checkouts: repos.iter().map(|repo| dir.join(repo)).collect(),
+            env_file: dir.join(".ctx/env.sh"),
+            dir,
+        }
+    }
+
+    fn focused_pane(command: &str) -> Node {
+        Node::Pane(Pane {
+            command: Some(command.to_string()),
+            focus: true,
+            ..Pane::default()
+        })
+    }
+
+    #[test]
+    fn resolve_puts_the_picker_before_a_repo_scoped_command() {
+        let node = Node::Pane(Pane {
+            command: Some("lazygit --debug".to_string()),
+            repo_scoped: true,
+            focus: true,
+            ..Pane::default()
+        });
+
+        let resolved = resolve_layout(&node, Launch::Resume, &place(&["api"]));
+
+        assert_eq!(
+            resolved,
+            focused_pane("ctx internal in-repo -- lazygit --debug")
+        );
+    }
+
+    #[test]
+    fn resolve_leaves_command_panes_alone() {
+        let node = Node::Split(Split {
+            direction: SplitDirection::Column,
+            panes: vec![
+                pane("nvim"),
+                Node::Pane(Pane {
+                    builtin: Some(&Echo),
+                    args: Some("-n".to_string()),
+                    ..Pane::default()
+                }),
+            ],
+        });
+        let values = HashMap::from([("word".to_string(), "x".to_string())]);
+
+        let resolved = resolve_layout(&node, Launch::Fresh(&values), &place(&["api"]));
+
+        assert_eq!(
+            resolved,
+            Node::Split(Split {
+                direction: SplitDirection::Column,
+                panes: vec![pane("nvim"), pane("echo -n x /w/feat/api")],
+            })
+        );
+    }
+
+    #[test]
+    fn resolve_tells_a_builtin_that_the_context_is_reopened() {
+        let node = Node::Pane(Pane {
+            builtin: Some(&Echo),
+            ..Pane::default()
+        });
+
+        let resolved = resolve_layout(&node, Launch::Resume, &place(&[]));
+
+        assert_eq!(resolved, pane("echo again"));
     }
 }
