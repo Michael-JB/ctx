@@ -931,11 +931,11 @@ mod tests {
     #[test]
     fn new_detach_marks_the_session_as_fresh() {
         let (_env, deps, mux) = registered();
-        let deps = with_claude_layout(deps);
+        let deps = with_builtin_layout(deps);
 
         invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
 
-        assert!(!mux.commands()[0].contains("--continue"));
+        assert!(!mux.commands()[0].contains("echo again"));
     }
 
     #[test]
@@ -979,12 +979,12 @@ mod tests {
     fn new_without_repos_set_passes_values_to_the_session() {
         let env = test_env();
         let (deps, mux) = deps_for(&env);
-        let deps = with_claude_layout(deps);
+        let deps = with_builtin_layout(deps);
 
-        let run = invoke(&["new", "pad", "--set", "prompt=explore x"], &deps);
+        let run = invoke(&["new", "pad", "--set", "word=explore x"], &deps);
 
         assert_eq!(run.code, 0);
-        assert!(mux.commands()[0].contains("exec claude '\"'\"'explore x'\"'\"'"));
+        assert!(mux.commands()[0].contains("echo explore x"));
     }
 
     #[test]
@@ -1012,28 +1012,28 @@ mod tests {
     #[test]
     fn new_marks_the_session_as_fresh() {
         let (_env, deps, mux) = registered();
-        let deps = with_claude_layout(deps);
+        let deps = with_builtin_layout(deps);
 
         invoke(&["new", "feat", "-r", "origin"], &deps);
 
-        assert!(!mux.commands()[0].contains("--continue"));
+        assert!(!mux.commands()[0].contains("echo again"));
     }
 
     #[test]
     fn open_marks_the_session_as_recreated() {
         let (_env, deps, mux) = registered();
-        let deps = with_claude_layout(deps);
+        let deps = with_builtin_layout(deps);
         create(&deps, "feat");
 
         invoke(&["open", "feat"], &deps);
 
-        assert!(mux.commands()[0].contains("--continue"));
+        assert!(mux.commands()[0].contains("echo again"));
     }
 
-    fn with_claude_layout(deps: Deps) -> Deps {
+    fn with_builtin_layout(deps: Deps) -> Deps {
         let mut cfg = deps.cfg;
         cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
-            builtin: crate::builtins::find("claude"),
+            builtin: crate::builtins::find("echo"),
             ..crate::layout::Pane::default()
         });
         Deps { cfg, mux: deps.mux }
@@ -1042,27 +1042,27 @@ mod tests {
     #[test]
     fn new_set_passes_values_to_the_session() {
         let (_env, deps, mux) = registered();
-        let deps = with_claude_layout(deps);
+        let deps = with_builtin_layout(deps);
 
         let run = invoke(
-            &["new", "feat", "-r", "origin", "--set", "prompt=explore x"],
+            &["new", "feat", "-r", "origin", "--set", "word=explore x"],
             &deps,
         );
 
         assert_eq!(run.code, 0);
-        assert!(mux.commands()[0].contains("exec claude '\"'\"'explore x'\"'\"'"));
+        assert!(mux.commands()[0].contains("echo explore x"));
     }
 
     #[test]
     fn new_set_rejects_a_key_no_builtin_accepts() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "feat", "-r", "origin", "--set", "prompt=x"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin", "--set", "word=x"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(
             run.err
-                .contains("no builtin pane in the layout accepts 'prompt'")
+                .contains("no builtin pane in the layout accepts 'word'")
         );
     }
 
@@ -1070,7 +1070,7 @@ mod tests {
     fn new_set_rejects_a_malformed_assignment() {
         let (_env, deps, _mux) = registered();
 
-        let run = invoke(&["new", "feat", "-r", "origin", "--set", "prompt"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin", "--set", "word"], &deps);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("--set needs KEY=VALUE"));
@@ -1079,17 +1079,17 @@ mod tests {
     #[test]
     fn new_set_rejects_a_repeated_key() {
         let (_env, deps, _mux) = registered();
-        let deps = with_claude_layout(deps);
+        let deps = with_builtin_layout(deps);
 
         let run = invoke(
             &[
-                "new", "feat", "-r", "origin", "--set", "prompt=a", "--set", "prompt=b",
+                "new", "feat", "-r", "origin", "--set", "word=a", "--set", "word=b",
             ],
             &deps,
         );
 
         assert_eq!(run.code, 1);
-        assert!(run.err.contains("'prompt' twice"));
+        assert!(run.err.contains("'word' twice"));
     }
 
     #[test]
