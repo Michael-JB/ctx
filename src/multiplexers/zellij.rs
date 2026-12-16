@@ -31,7 +31,7 @@ fn session_name_budget() -> Option<usize> {
 }
 
 fn session_name(ctx: &Context) -> String {
-    let name = format!("ctx--{}--{}", ctx.session_repo(), ctx.name).replace(['.', ':'], "-");
+    let name = format!("ctx--{}", ctx.name).replace(['.', ':'], "-");
     session_name_within(name, session_name_budget())
 }
 
@@ -362,8 +362,8 @@ mod tests {
     #[test]
     fn session_name_replaces_forbidden_characters() {
         assert_eq!(
-            session_name_within("ctx--my.repo--a:b".replace(['.', ':'], "-"), None),
-            "ctx--my-repo--a-b"
+            session_name_within("ctx--a.b:c".replace(['.', ':'], "-"), None),
+            "ctx--a-b-c"
         );
     }
 
@@ -484,7 +484,7 @@ mod tests {
             .filter(|s| !s.is_empty())
             .collect();
         assert_eq!(args[0], "--layout");
-        assert_eq!(args[2..], ["attach", "--create-background", "ctx--repo--a"]);
+        assert_eq!(args[2..], ["attach", "--create-background", "ctx--a"]);
         // With the session env visible, zellij would open the layout as new
         // tabs of the current session instead of creating one.
         let leaked = std::fs::read_to_string(&env_log).unwrap_or_default();
@@ -497,7 +497,7 @@ mod tests {
         let args_log = env.root().join("zellij-args.log");
         let script = format!(
             "echo \"$*\" >> {args}\n\
-             case \"$*\" in list-sessions*) echo 'ctx--repo--a [Created 1day ago] (EXITED - attach to resurrect)';; esac\n\
+             case \"$*\" in list-sessions*) echo 'ctx--a [Created 1day ago] (EXITED - attach to resurrect)';; esac\n\
              exit 0",
             args = args_log.display()
         );
@@ -513,8 +513,8 @@ mod tests {
             .filter(|line| !line.starts_with("list-sessions"))
             .collect();
         assert_eq!(calls.len(), 2, "{calls:?}");
-        assert_eq!(calls[0], "delete-session ctx--repo--a");
-        assert!(calls[1].ends_with("attach --create-background ctx--repo--a"));
+        assert_eq!(calls[0], "delete-session ctx--a");
+        assert!(calls[1].ends_with("attach --create-background ctx--a"));
     }
 
     #[test]
