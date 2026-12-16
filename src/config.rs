@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use toml::{Table, Value};
 
-use crate::layout::{LayoutError, Node, coerce_string, default_layout, parse_layout};
+use crate::layout::{LayoutError, Node, coerce_string, default_layout, parse_layout, unknown_keys};
 use crate::multiplexers::MultiplexerKind;
 use crate::proc::{home, user_home};
 
@@ -187,6 +187,21 @@ pub fn load_config(path: &Path) -> Result<Config, ConfigError> {
     };
     let data: Table =
         toml::from_str(&text).map_err(|exc| ConfigError::Config(exc.message().to_string()))?;
+    const KNOWN: &[&str] = &[
+        "contexts_dir",
+        "repos_dir",
+        "archive_dir",
+        "branch_prefix",
+        "multiplexer",
+        "nerd_font",
+        "prune_after_days",
+        "layout",
+        "status",
+        "theme",
+    ];
+    if let Some(unknown) = unknown_keys(&data, KNOWN) {
+        return config_err(format!("unknown config key(s): {unknown}"));
+    }
     let mut cfg = Config::default();
     if let Some(value) = data.get("contexts_dir") {
         cfg.contexts_dir = expand_user(&coerce_string(value));
@@ -257,14 +272,8 @@ fn parse_theme(data: &Value) -> Result<Theme, ConfigError> {
         "border_active",
         "border_inactive",
     ];
-    let mut unknown: Vec<&str> = data
-        .keys()
-        .map(String::as_str)
-        .filter(|key| !KNOWN.contains(key))
-        .collect();
-    if !unknown.is_empty() {
-        unknown.sort_unstable();
-        return config_err(format!("unknown theme key(s): {}", unknown.join(", ")));
+    if let Some(unknown) = unknown_keys(data, KNOWN) {
+        return config_err(format!("unknown theme key(s): {unknown}"));
     }
     let mut theme = Theme::default();
     for (key, value) in data {
@@ -297,6 +306,9 @@ fn parse_status(data: &Value) -> Result<Vec<StatusColumn>, ConfigError> {
             Value::Table(table) if table.contains_key("name") => table,
             _ => return config_err("each [[status]] needs a name"),
         };
+        if let Some(unknown) = unknown_keys(entry, &["name", "command", "builtin", "interval"]) {
+            return config_err(format!("unknown status key(s): {unknown}"));
+        }
         let source = match (entry.get("command"), entry.get("builtin")) {
             (Some(command), None) => StatusSource::Command(coerce_string(command)),
             (None, Some(builtin)) => {
@@ -586,6 +598,19 @@ mod tests {
         assert_eq!(cfg.theme.selection, "#2d3f76");
         assert_eq!(cfg.theme.border_active, "#ff966c");
         assert_eq!(cfg.theme.foreground, "ansi_default");
+    }
+
+    #[test]
+    fn unknown_top_level_keys_are_rejected() {
+        assert!(err("multiplexor = \"zellij\"").contains("unknown config key(s): multiplexor"));
+    }
+
+    #[test]
+    fn status_rejects_unknown_keys() {
+        assert!(
+            err("[[status]]\nname = \"ci\"\ncommand = \"x\"\nintervall = 5")
+                .contains("unknown status key(s): intervall")
+        );
     }
 
     #[test]

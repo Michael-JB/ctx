@@ -49,7 +49,8 @@ pub fn parse_layout(data: &Table) -> Result<Node, LayoutError> {
     Ok(node)
 }
 
-fn unknown_keys(data: &Table, known: &[&str]) -> Option<String> {
+/// The keys of `data` that are not in `known`, sorted, for a message.
+pub(crate) fn unknown_keys(data: &Table, known: &[&str]) -> Option<String> {
     let mut unknown: Vec<&str> = data
         .keys()
         .map(String::as_str)
