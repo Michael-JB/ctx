@@ -185,12 +185,10 @@ fn run_in(context: &str, checkout: &Checkout, command: &[String]) -> std::io::Re
 /// Run the picker for the context that contains `cwd`: repeatedly let
 /// the user select a checkout and run `command` in it, until the user quits.
 pub fn run(cwd: &Path, theme: &Theme, command: &[String]) -> Result<()> {
-    let Some(root) = contexts::find_root(cwd) else {
+    let Some(ctx) = contexts::containing(cwd) else {
         return msg(format!("'{}' is not inside a context", cwd.display()));
     };
-    let context = contexts::containing(root)
-        .map(|ctx| ctx.name)
-        .unwrap_or_default();
+    let (root, context) = (ctx.path.as_path(), ctx.name);
     let title = command.join(" ");
     // With exactly one checkout, run the command in it directly the first
     // time.
