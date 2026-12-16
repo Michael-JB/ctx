@@ -711,7 +711,8 @@ impl CtxTui {
         let mut ctxs = contexts::list_contexts(&self.cfg);
         // Pin the attached context on top: switching sessions with the
         // multiplexer's own keys leaves no mark, so recency alone may miss it.
-        let current = ctxs.iter().position(|c| self.mux.is_current(c));
+        let lifecycle = Lifecycle::new(&self.cfg, self.mux.as_ref());
+        let current = ctxs.iter().position(|c| lifecycle.is_current(c));
         if let Some(index) = current {
             let ctx = ctxs.remove(index);
             ctxs.insert(0, ctx);
@@ -3056,7 +3057,9 @@ mod tests {
         let mut app = app(&env.cfg, FakeMux::default());
         let two = contexts::find_context(&env.cfg, "two").unwrap();
 
-        app.mux.open(&two, None).unwrap();
+        Lifecycle::new(&env.cfg, app.mux.as_ref())
+            .open(&two, None)
+            .unwrap();
         app.reload();
 
         let rows: Vec<_> = app

@@ -1,13 +1,11 @@
-use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
 use sha2::{Digest, Sha256};
 
-use crate::contexts::Context;
-use crate::layout::{Node, SplitDirection, resolve_layout};
-use crate::multiplexer::{Multiplexer, MultiplexerError};
+use crate::layout::{Node, SplitDirection};
+use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
 use crate::proc::{env_truthy, env_var, new_command};
 use crate::shellrun::via_shell;
 
@@ -30,10 +28,8 @@ fn session_name_budget() -> Option<usize> {
     Some(SOCKET_PATH_MAX.saturating_sub(sock_dir.to_string_lossy().len() + 1))
 }
 
-fn session_name(ctx: &Context) -> String {
-    // Named after the directory, so that a rename leaves the session alone.
-    let name = format!("ctx--{}", ctx.dir_name()).replace(['.', ':'], "-");
-    session_name_within(name, session_name_budget())
+fn session_name(key: &str) -> String {
+    session_name_within(super::session_name(key), session_name_budget())
 }
 
 fn session_name_within(name: String, budget: Option<usize>) -> String {
@@ -205,32 +201,20 @@ fn live_or_clear(session: &str) -> Result<bool, MultiplexerError> {
     }
 }
 
-pub struct ZellijMultiplexer {
-    layout: Node,
-}
+pub struct ZellijMultiplexer;
 
-impl ZellijMultiplexer {
-    pub fn new(layout: Node) -> ZellijMultiplexer {
-        ZellijMultiplexer { layout }
-    }
-
-    fn write_layout_file(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<String, MultiplexerError> {
-        let to_mux_err = |err: std::io::Error| MultiplexerError(err.to_string());
-        let mut file = tempfile::Builder::new()
-            .prefix("ctx-")
-            .suffix(".kdl")
-            .disable_cleanup(true)
-            .tempfile()
-            .map_err(to_mux_err)?;
-        let layout = via_shell(&resolve_layout(&self.layout, values, ctx)).map_err(to_mux_err)?;
-        file.write_all(render_layout(&layout, &ctx.path)?.as_bytes())
-            .map_err(to_mux_err)?;
-        Ok(file.path().to_string_lossy().into_owned())
-    }
+fn write_layout_file(session: &Session) -> Result<String, MultiplexerError> {
+    let to_mux_err = |err: std::io::Error| MultiplexerError(err.to_string());
+    let mut file = tempfile::Builder::new()
+        .prefix("ctx-")
+        .suffix(".kdl")
+        .disable_cleanup(true)
+        .tempfile()
+        .map_err(to_mux_err)?;
+    let layout = via_shell(&session.layout).map_err(to_mux_err)?;
+    file.write_all(render_layout(&layout, &session.cwd)?.as_bytes())
+        .map_err(to_mux_err)?;
+    Ok(file.path().to_string_lossy().into_owned())
 }
 
 impl Multiplexer for ZellijMultiplexer {
@@ -239,28 +223,24 @@ impl Multiplexer for ZellijMultiplexer {
         env_truthy("ZELLIJ")
     }
 
-    fn exists(&self, ctx: &Context) -> bool {
-        listing(&session_name(ctx)) != Listing::Absent
+    fn exists(&self, key: &str) -> bool {
+        listing(&session_name(key)) != Listing::Absent
     }
 
-    fn is_current(&self, ctx: &Context) -> bool {
-        env_var("ZELLIJ_SESSION_NAME").as_deref() == Some(session_name(ctx).as_str())
+    fn is_current(&self, key: &str) -> bool {
+        env_var("ZELLIJ_SESSION_NAME").as_deref() == Some(session_name(key).as_str())
     }
 
-    fn create(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<(), MultiplexerError> {
-        let session = session_name(ctx);
+    fn create(&self, spec: &Session) -> Result<(), MultiplexerError> {
+        let session = session_name(&spec.key);
         if live_or_clear(&session)? {
             return Ok(());
         }
-        let layout_file = self.write_layout_file(ctx, values)?;
+        let layout_file = write_layout_file(spec)?;
         let mut cmd = std::process::Command::new("zellij");
         cmd.env_clear()
             .envs(env_without_zellij())
-            .envs(crate::multiplexer::session_env(ctx));
+            .envs(spec.env.iter().cloned());
         cmd.args([
             "--layout",
             &layout_file,
@@ -271,14 +251,10 @@ impl Multiplexer for ZellijMultiplexer {
         run_zellij(cmd, format!("zellij could not create '{session}'"))
     }
 
-    fn attach(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<(), MultiplexerError> {
+    fn open(&self, spec: &Session) -> Result<(), MultiplexerError> {
         use std::os::unix::process::CommandExt;
 
-        let session = session_name(ctx);
+        let session = session_name(&spec.key);
         let exists = live_or_clear(&session)?;
         if env_truthy("ZELLIJ") {
             // A nested `zellij attach` cannot run inside a session, so re-point
@@ -286,7 +262,7 @@ impl Multiplexer for ZellijMultiplexer {
             // missing session first: a session created by the switch would not
             // get its environment variables.
             if !exists {
-                self.create(ctx, values)?;
+                self.create(spec)?;
             }
             let mut cmd = new_command("zellij");
             cmd.args(["action", "switch-session", &session]);
@@ -295,9 +271,9 @@ impl Multiplexer for ZellijMultiplexer {
         let err = if exists {
             new_command("zellij").args(["attach", &session]).exec()
         } else {
-            let layout_file = self.write_layout_file(ctx, values)?;
+            let layout_file = write_layout_file(spec)?;
             new_command("zellij")
-                .envs(crate::multiplexer::session_env(ctx))
+                .envs(spec.env.iter().cloned())
                 .args([
                     "--session",
                     &session,
@@ -309,8 +285,8 @@ impl Multiplexer for ZellijMultiplexer {
         Err(MultiplexerError(format!("could not exec zellij: {err}")))
     }
 
-    fn kill(&self, ctx: &Context) -> Result<(), MultiplexerError> {
-        let session = session_name(ctx);
+    fn kill(&self, key: &str) -> Result<(), MultiplexerError> {
+        let session = session_name(key);
         let output = new_command("zellij")
             .args(["delete-session", "--force", &session])
             .stdout(Stdio::null())
@@ -343,14 +319,12 @@ mod tests {
     use crate::proc::fake_cli;
     use crate::proc::push_env;
 
-    fn ctx(repo: &str, name: &str) -> Context {
-        Context {
-            name: name.to_string(),
-            path: PathBuf::from("/w").join(name),
-            checkouts: vec![crate::contexts::Checkout {
-                repo: repo.to_string(),
-                path: PathBuf::from("/w").join(name).join(repo),
-            }],
+    fn session(key: &str, layout: Node) -> Session {
+        Session {
+            key: key.to_string(),
+            cwd: PathBuf::from("/w").join(key),
+            env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
+            layout,
         }
     }
 
@@ -359,14 +333,6 @@ mod tests {
             command: Some(command.to_string()),
             ..Pane::default()
         })
-    }
-
-    #[test]
-    fn session_name_replaces_forbidden_characters() {
-        assert_eq!(
-            session_name_within("ctx--a.b:c".replace(['.', ':'], "-"), None),
-            "ctx--a-b-c"
-        );
     }
 
     #[test]
@@ -415,16 +381,13 @@ mod tests {
 
     #[test]
     fn is_current_matches_the_session_env() {
-        let mux = ZellijMultiplexer::new(Node::Pane(Pane::default()));
-        let context = ctx("repo", "a");
-
         {
-            let _env = push_env("ZELLIJ_SESSION_NAME", &session_name(&context));
-            assert!(mux.is_current(&context));
+            let _env = push_env("ZELLIJ_SESSION_NAME", &session_name("a"));
+            assert!(ZellijMultiplexer.is_current("a"));
         }
         {
             let _env = push_env("ZELLIJ_SESSION_NAME", "elsewhere");
-            assert!(!mux.is_current(&context));
+            assert!(!ZellijMultiplexer.is_current("a"));
         }
     }
 
@@ -471,9 +434,9 @@ mod tests {
         let _guard = fake_cli(env.root(), "zellij", &script);
         let _zellij = push_env("ZELLIJ", "0");
         let _session = push_env("ZELLIJ_SESSION_NAME", "elsewhere");
-        let mux = ZellijMultiplexer::new(Node::Pane(Pane::default()));
 
-        mux.create(&ctx("repo", "a"), Some(&HashMap::new()))
+        ZellijMultiplexer
+            .create(&session("a", Node::Pane(Pane::default())))
             .unwrap();
 
         let text = std::fs::read_to_string(&args_log).unwrap();
@@ -489,7 +452,7 @@ mod tests {
         assert_eq!(args[2..], ["attach", "--create-background", "ctx--a"]);
         // With the session env visible, zellij would open the layout as new
         // tabs of the current session instead of creating one.
-        // What it does see is where the context keeps its environment.
+        // What it does see are the session's variables.
         let seen = std::fs::read_to_string(&env_log).unwrap_or_default();
         assert_eq!(seen.trim(), "CTX_ENV=/w/a/.ctx/env.sh");
     }
@@ -505,9 +468,9 @@ mod tests {
             args = args_log.display()
         );
         let _guard = fake_cli(env.root(), "zellij", &script);
-        let mux = ZellijMultiplexer::new(Node::Pane(Pane::default()));
 
-        mux.create(&ctx("repo", "a"), Some(&HashMap::new()))
+        ZellijMultiplexer
+            .create(&session("a", Node::Pane(Pane::default())))
             .unwrap();
 
         let log = std::fs::read_to_string(&args_log).unwrap();
@@ -521,16 +484,8 @@ mod tests {
     }
 
     #[test]
-    fn layout_file_resolves_builtin_panes() {
-        let mux = ZellijMultiplexer::new(Node::Pane(Pane {
-            builtin: Some("claude".to_string()),
-            ..Pane::default()
-        }));
-        let values = HashMap::from([("prompt".to_string(), "explore x".to_string())]);
-
-        let layout_file = mux
-            .write_layout_file(&ctx("repo", "a"), Some(&values))
-            .unwrap();
+    fn layout_file_runs_pane_commands_through_a_launcher() {
+        let layout_file = write_layout_file(&session("a", pane("claude 'explore x'"))).unwrap();
 
         let content = std::fs::read_to_string(&layout_file).unwrap();
         assert!(content.contains("command=\"sh\""));
@@ -538,8 +493,7 @@ mod tests {
         let script_path =
             &content[args_start..content[args_start..].find('"').unwrap() + args_start];
         let script = std::fs::read_to_string(script_path).unwrap();
-        assert!(script.contains("ctx builtin claude trust; "));
-        assert!(script.contains(" exec claude '\"'\"'explore x'\"'\"' --add-dir /w/a/repo"));
+        assert!(script.contains("exec claude 'explore x' <&9 9<&-"));
     }
 
     #[test]

@@ -24,3 +24,19 @@ impl From<CmdError> for MultiplexerError {
         })
     }
 }
+
+/// The session name for a key.
+pub(crate) fn session_name(key: &str) -> String {
+    // tmux and zellij forbid '.' and ':' in session names.
+    format!("ctx--{key}").replace(['.', ':'], "-")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_name_replaces_forbidden_characters() {
+        assert_eq!(session_name("a.b:c"), "ctx--a-b-c");
+    }
+}

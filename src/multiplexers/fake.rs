@@ -1,13 +1,13 @@
-//! A multiplexer for tests: it runs nothing, tracks which contexts have a
-//! session, and records what it was asked to do.
+//! A multiplexer for tests: it runs nothing, tracks which sessions exist,
+//! and records what it was asked to do.
 
-use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::contexts::Context;
-use crate::multiplexer::{Multiplexer, MultiplexerError};
+use crate::layout::Node;
+use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
 
-/// A request to the multiplexer, with the directory name of its context.
+/// A request to the multiplexer, with the key of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Call {
     Create(String),
@@ -17,15 +17,17 @@ pub enum Call {
 
 #[derive(Default)]
 pub struct State {
-    /// Directory names of the contexts that have a session.
+    /// Keys of the sessions that exist.
     pub running: Vec<String>,
-    /// Directory name of the context whose session this process runs in.
+    /// Key of the session this process runs in.
     pub current: Option<String>,
     pub calls: Vec<Call>,
-    /// The values of every create and open, in order.
-    pub values: Vec<Option<HashMap<String, String>>>,
-    /// Whether the context's directory existed at the last kill.
-    pub path_present_at_kill: Option<bool>,
+    /// The session of every create and open, in order.
+    pub sessions: Vec<Session>,
+    /// A path to look for at every kill.
+    pub watch: Option<PathBuf>,
+    /// Whether `watch` existed at the last kill.
+    pub watched_at_kill: Option<bool>,
 }
 
 /// Clones share their state, so a test keeps one to inspect.
@@ -62,6 +64,21 @@ impl FakeMux {
         })
     }
 
+    /// The pane commands of the last session that was created or opened.
+    pub fn commands(&self) -> Vec<String> {
+        fn collect(node: &Node, into: &mut Vec<String>) {
+            match node {
+                Node::Pane(pane) => into.extend(pane.command.clone()),
+                Node::Split(split) => split.panes.iter().for_each(|pane| collect(pane, into)),
+            }
+        }
+        let mut commands = Vec::new();
+        if let Some(session) = self.state().sessions.last() {
+            collect(&session.layout, &mut commands);
+        }
+        commands
+    }
+
     fn named(&self, pick: fn(&Call) -> Option<&String>) -> Vec<String> {
         self.state()
             .calls
@@ -73,12 +90,11 @@ impl FakeMux {
 }
 
 impl State {
-    fn start(&mut self, ctx: &Context, values: Option<&HashMap<String, String>>) {
-        let name = ctx.dir_name();
-        if !self.running.contains(&name) {
-            self.running.push(name);
+    fn start(&mut self, session: &Session) {
+        if !self.running.contains(&session.key) {
+            self.running.push(session.key.clone());
         }
-        self.values.push(values.cloned());
+        self.sessions.push(session.clone());
     }
 }
 
@@ -87,42 +103,33 @@ impl Multiplexer for FakeMux {
         true
     }
 
-    fn exists(&self, ctx: &Context) -> bool {
-        self.state().running.contains(&ctx.dir_name())
+    fn exists(&self, key: &str) -> bool {
+        self.state().running.iter().any(|running| running == key)
     }
 
-    fn is_current(&self, ctx: &Context) -> bool {
-        self.state().current == Some(ctx.dir_name())
+    fn is_current(&self, key: &str) -> bool {
+        self.state().current.as_deref() == Some(key)
     }
 
-    fn create(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<(), MultiplexerError> {
+    fn create(&self, session: &Session) -> Result<(), MultiplexerError> {
         let mut state = self.state();
-        state.calls.push(Call::Create(ctx.dir_name()));
-        state.start(ctx, values);
+        state.calls.push(Call::Create(session.key.clone()));
+        state.start(session);
         Ok(())
     }
 
-    fn attach(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<(), MultiplexerError> {
+    fn open(&self, session: &Session) -> Result<(), MultiplexerError> {
         let mut state = self.state();
-        state.calls.push(Call::Open(ctx.dir_name()));
-        state.start(ctx, values);
+        state.calls.push(Call::Open(session.key.clone()));
+        state.start(session);
         Ok(())
     }
 
-    fn kill(&self, ctx: &Context) -> Result<(), MultiplexerError> {
+    fn kill(&self, key: &str) -> Result<(), MultiplexerError> {
         let mut state = self.state();
-        let name = ctx.dir_name();
-        state.running.retain(|running| running != &name);
-        state.path_present_at_kill = Some(ctx.path.exists());
-        state.calls.push(Call::Kill(name));
+        state.running.retain(|running| running != key);
+        state.watched_at_kill = state.watch.as_ref().map(|path| path.exists());
+        state.calls.push(Call::Kill(key.to_string()));
         Ok(())
     }
 }
