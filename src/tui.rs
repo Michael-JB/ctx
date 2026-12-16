@@ -1914,6 +1914,7 @@ mod tests {
     use crate::config::StatusColumn;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::{commit_file, https_git, make_origin, origin_repo};
+    use crate::lifecycle::fixtures::context;
     use crate::multiplexers::fake::{Call, FakeMux};
     use crate::proc::fake_cli;
     use crate::repos::fixtures::registered;
@@ -1931,10 +1932,6 @@ mod tests {
             state.current = current.map(str::to_string);
         }
         mux
-    }
-
-    fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
-        lifecycle::fixtures::create_context(&env.cfg, repo, name, None).unwrap()
     }
 
     fn slow_status_cfg(env: &TestEnv) -> Config {
@@ -2044,7 +2041,7 @@ mod tests {
     fn arrow_keys_navigate_like_the_vim_keys() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -2075,7 +2072,7 @@ mod tests {
     #[test]
     fn tab_cycles_panels_like_textual_focus() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Tab);
@@ -2118,7 +2115,7 @@ mod tests {
     fn archiving_another_context_does_not_switch() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let ctx = contexts::find_context(&env.cfg, "one").unwrap();
         let mux = running(&env.cfg, Some("two"));
@@ -2142,7 +2139,7 @@ mod tests {
     fn current_context_is_pinned_and_cursor_starts_below_it() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
 
         let app = app(&env.cfg, running(&env.cfg, Some("one")));
@@ -2161,7 +2158,7 @@ mod tests {
     fn opening_a_context_moves_it_to_the_top() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
         let two = contexts::find_context(&env.cfg, "two").unwrap();
@@ -2183,8 +2180,8 @@ mod tests {
     #[test]
     fn contexts_untouched_for_a_day_are_dimmed() {
         let (env, _origin) = registered();
-        let stale = create(&env, "origin", "stale");
-        create(&env, "origin", "fresh");
+        let stale = context(&env, "origin", "stale");
+        context(&env, "origin", "fresh");
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
 
         let app = app(&env.cfg, FakeMux::default());
@@ -2202,7 +2199,7 @@ mod tests {
     fn cursor_starts_on_top_without_a_current_context() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
 
         let app = app(&env.cfg, FakeMux::default());
@@ -2233,7 +2230,7 @@ mod tests {
     #[test]
     fn overwrite_prompt_names_an_archived_context_as_such() {
         let (env, _origin) = registered();
-        contexts::archive_context(&create(&env, "origin", "pad")).unwrap();
+        contexts::archive_context(&context(&env, "origin", "pad")).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('n'), KeyCode::Enter]);
@@ -2479,7 +2476,7 @@ mod tests {
         let (env, _origin) = registered();
         let other = make_origin(env.root(), "other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         repos::set_default_repos(&env.cfg, &["other".to_string()]).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -2494,7 +2491,7 @@ mod tests {
     #[test]
     fn new_without_default_repos_ticks_nothing() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('n'));
@@ -2536,8 +2533,8 @@ mod tests {
             let other = make_origin(env.root(), name, false);
             repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         }
-        let old = create(&env, "aaa", "old");
-        let _fresh = create(&env, "zzz", "fresh");
+        let old = context(&env, "aaa", "old");
+        let _fresh = context(&env, "zzz", "fresh");
         contexts::backdate_touch(&old, Duration::from_secs(3_600));
 
         let app = app(&env.cfg, FakeMux::default());
@@ -2553,9 +2550,9 @@ mod tests {
             let other = make_origin(env.root(), name, false);
             repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
         }
-        let live = create(&env, "aaa", "live");
+        let live = context(&env, "aaa", "live");
         contexts::backdate_touch(&live, Duration::from_secs(3_600));
-        contexts::archive_context(&create(&env, "zzz", "gone")).unwrap();
+        contexts::archive_context(&context(&env, "zzz", "gone")).unwrap();
 
         let app = app(&env.cfg, FakeMux::default());
 
@@ -2578,7 +2575,7 @@ mod tests {
     #[test]
     fn o_without_an_origin_alerts_instead_of_asking_the_forge() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         crate::git::fixtures::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
         lifecycle::fixtures::create(&env.cfg, &[], "pad", &lifecycle::Refreshes::new()).unwrap();
         let log = env.root().join("gh-args");
@@ -2606,7 +2603,7 @@ mod tests {
     #[test]
     fn o_opens_the_pr_in_the_browser() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let log = env.root().join("gh-args");
         let _gh = fake_cli(
             env.root(),
@@ -2632,7 +2629,7 @@ mod tests {
     fn two_repo_context(env: &TestEnv, name: &str) -> Context {
         let tool = make_origin(env.root(), "tool", false);
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
-        let ctx = create(env, "origin", name);
+        let ctx = context(env, "origin", name);
         checkout::clone(&env.cfg, "tool", &ctx.path.join("tool"), name, None, None).unwrap();
         contexts::find_context(&env.cfg, name).unwrap()
     }
@@ -2684,7 +2681,7 @@ mod tests {
         let (env, _origin) = registered();
         let tool = make_origin(env.root(), "tool", false);
         repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('a'));
@@ -2707,7 +2704,7 @@ mod tests {
     #[test]
     fn a_on_a_context_holding_every_repo_says_so() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('a'));
@@ -2718,7 +2715,7 @@ mod tests {
     #[test]
     fn the_cursor_moves_a_context_at_a_time() {
         let (env, _origin) = registered();
-        create(&env, "origin", "solo");
+        context(&env, "origin", "solo");
         let ctx = two_repo_context(&env, "one");
         let mut app = app(&env.cfg, FakeMux::default());
         // one (two rows) was touched last, so it lists first.
@@ -2792,7 +2789,7 @@ mod tests {
     #[test]
     fn o_uses_the_forge_from_the_remote() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         crate::git::fixtures::git(
             &[
                 "remote",
@@ -2822,7 +2819,7 @@ mod tests {
     #[test]
     fn archive_key_archives_without_a_prompt() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('d'));
@@ -2834,7 +2831,7 @@ mod tests {
     #[test]
     fn archived_panel_shows_how_long_ago_it_was_archived() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         contexts::archive_context(&ctx).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -2847,7 +2844,7 @@ mod tests {
     #[test]
     fn the_archived_cell_keeps_up_with_the_clock_between_refreshes() {
         let (env, _origin) = registered();
-        let archived = create(&env, "origin", "one");
+        let archived = context(&env, "origin", "one");
         contexts::archive_context(&archived).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
         let stamp = contexts::archived_at(&archived).unwrap();
@@ -2863,7 +2860,7 @@ mod tests {
     #[test]
     fn delete_key_asks_for_confirmation() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         contexts::archive_context(&ctx).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -2879,7 +2876,7 @@ mod tests {
     #[test]
     fn shift_delete_key_on_contexts_asks_for_confirmation() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('D'));
@@ -2893,7 +2890,7 @@ mod tests {
     #[test]
     fn confirming_delete_removes_the_checkout() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('D'));
@@ -2975,7 +2972,7 @@ mod tests {
     #[test]
     fn new_with_a_taken_name_asks_before_overwriting() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let marker = ctx.path.join("marker");
         std::fs::write(&marker, "").unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
@@ -2991,7 +2988,7 @@ mod tests {
     #[test]
     fn overwriting_a_live_context_recreates_it_fresh() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let marker = ctx.path.join("marker");
         std::fs::write(&marker, "").unwrap();
         let mux = running(&env.cfg, None);
@@ -3010,7 +3007,7 @@ mod tests {
     #[test]
     fn overwriting_outside_a_multiplexer_leaves_the_deleting_to_the_request() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let mux = running(&env.cfg, None);
         mux.state().takes_over = true;
         let mut app = app(&env.cfg, mux.clone());
@@ -3033,7 +3030,7 @@ mod tests {
     #[test]
     fn space_on_an_archived_context_unarchives_and_opens_it() {
         let (env, _origin) = registered();
-        contexts::archive_context(&create(&env, "origin", "one")).unwrap();
+        contexts::archive_context(&context(&env, "origin", "one")).unwrap();
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
@@ -3048,7 +3045,7 @@ mod tests {
     #[test]
     fn overwriting_an_archived_name_deletes_the_archive() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         contexts::archive_context(&ctx).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -3063,9 +3060,9 @@ mod tests {
     #[test]
     fn p_prunes_old_archived_contexts_after_confirming() {
         let (env, _origin) = registered();
-        let old = create(&env, "origin", "old");
+        let old = context(&env, "origin", "old");
         contexts::archive_context(&old).unwrap();
-        let fresh = create(&env, "origin", "fresh");
+        let fresh = context(&env, "origin", "fresh");
         contexts::archive_context(&fresh).unwrap();
         contexts::backdate_archived(&old, Duration::from_secs(31 * 86_400));
         let mut app = app(&env.cfg, FakeMux::default());
@@ -3088,9 +3085,9 @@ mod tests {
     #[test]
     fn p_archives_stale_contexts_after_confirming() {
         let (env, _origin) = registered();
-        let stale = create(&env, "origin", "stale");
-        let current = create(&env, "origin", "current");
-        create(&env, "origin", "fresh");
+        let stale = context(&env, "origin", "stale");
+        let current = context(&env, "origin", "current");
+        context(&env, "origin", "fresh");
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
         contexts::backdate_touch(&current, Duration::from_secs(2 * 86_400));
         let mux = running(&env.cfg, Some("current"));
@@ -3136,8 +3133,8 @@ mod tests {
     #[test]
     fn p_archives_past_a_failure_and_names_it() {
         let (env, _origin) = registered();
-        let stale = create(&env, "origin", "stale");
-        let clash = create(&env, "origin", "clash");
+        let stale = context(&env, "origin", "stale");
+        let clash = context(&env, "origin", "clash");
         contexts::backdate_touch(&stale, Duration::from_secs(2 * 86_400));
         contexts::backdate_touch(&clash, Duration::from_secs(2 * 86_400));
         // Archiving fails when the marker cannot be written.
@@ -3161,7 +3158,7 @@ mod tests {
     #[test]
     fn p_does_nothing_without_stale_contexts() {
         let (env, _origin) = registered();
-        create(&env, "origin", "fresh");
+        context(&env, "origin", "fresh");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('p'));
@@ -3172,7 +3169,7 @@ mod tests {
     #[test]
     fn p_does_nothing_when_no_archive_is_old_enough() {
         let (env, _origin) = registered();
-        contexts::archive_context(&create(&env, "origin", "fresh")).unwrap();
+        contexts::archive_context(&context(&env, "origin", "fresh")).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Archived;
@@ -3198,7 +3195,7 @@ mod tests {
     #[test]
     fn rename_prompt_prefills_the_current_name() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('r'));
@@ -3216,7 +3213,7 @@ mod tests {
     #[test]
     fn typing_in_the_rename_prompt_edits_the_old_name() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[
@@ -3233,7 +3230,7 @@ mod tests {
     #[test]
     fn renaming_keeps_the_directory_and_the_session() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
@@ -3252,7 +3249,7 @@ mod tests {
     fn renaming_the_current_context_keeps_its_session() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mux = running(&env.cfg, Some("one"));
         let mut app = app(&env.cfg, mux.clone());
@@ -3269,7 +3266,7 @@ mod tests {
     #[test]
     fn renaming_an_archived_context_keeps_it_archived() {
         let (env, _origin) = registered();
-        contexts::archive_context(&create(&env, "origin", "one")).unwrap();
+        contexts::archive_context(&context(&env, "origin", "one")).unwrap();
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Archived;
@@ -3284,7 +3281,7 @@ mod tests {
     #[test]
     fn accepting_the_prefilled_name_renames_nothing() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('r'));
@@ -3301,7 +3298,7 @@ mod tests {
         let (env, _origin) = registered();
         // Latest creation lists first.
         for name in ["two", "one"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
         assert_eq!(app.contexts.selected_key(), Some("one"));
@@ -3319,7 +3316,7 @@ mod tests {
     #[test]
     fn rename_key_is_inert_on_the_repos_panel() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Repos;
@@ -3334,7 +3331,7 @@ mod tests {
     #[test]
     fn startup_sweeps_interrupted_deletions() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let leftover = ctx.path.with_file_name("one.deleting");
         std::fs::rename(&ctx.path, &leftover).unwrap();
 
@@ -3476,7 +3473,7 @@ mod tests {
     fn archiving_the_current_context_switches_away_then_kills() {
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let ctx = contexts::find_context(&env.cfg, "one").unwrap();
         let mux = running(&env.cfg, Some("one"));
@@ -3495,7 +3492,7 @@ mod tests {
     #[test]
     fn a_failed_archive_keeps_the_session() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
         let _locked = lock_state(&ctx);
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
@@ -3512,7 +3509,7 @@ mod tests {
         // A TUI in a tmux popup outlives its session's kill; it must repaint.
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let ctx = contexts::find_context(&env.cfg, "one").unwrap();
         let mut app = app(&env.cfg, running(&env.cfg, Some("one")));
@@ -3532,7 +3529,7 @@ mod tests {
     fn enter_applies_the_filter_for_browsing() {
         let (env, _origin) = registered();
         for name in ["alpha", "beta", "beth"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
@@ -3556,7 +3553,7 @@ mod tests {
     fn slash_edits_an_applied_filter() {
         let (env, _origin) = registered();
         for name in ["alpha", "beta"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -3571,7 +3568,7 @@ mod tests {
     fn leaving_the_filtered_panel_clears_the_filter() {
         let (env, _origin) = registered();
         for name in ["alpha", "beta"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -3586,7 +3583,7 @@ mod tests {
     fn escape_clears_the_filter() {
         let (env, _origin) = registered();
         for name in ["alpha", "beta"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -3600,7 +3597,7 @@ mod tests {
     #[test]
     fn enter_with_no_matches_keeps_filtering() {
         let (env, _origin) = registered();
-        create(&env, "origin", "alpha");
+        context(&env, "origin", "alpha");
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
@@ -3618,8 +3615,8 @@ mod tests {
         let (env, _origin) = registered();
         let other = make_origin(env.root(), "other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
-        create(&env, "origin", "alpha");
-        create(&env, "other", "beta");
+        context(&env, "origin", "alpha");
+        context(&env, "other", "beta");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[
@@ -3638,7 +3635,7 @@ mod tests {
         let (env, _origin) = registered();
         let other = make_origin(env.root(), "other", false);
         repos::add_repo(&env.cfg, &other.to_string_lossy(), None).unwrap();
-        create(&env, "origin", "alpha");
+        context(&env, "origin", "alpha");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.panel = Panel::Repos;
@@ -3657,7 +3654,7 @@ mod tests {
     #[test]
     fn enter_on_an_empty_filter_dismisses_it() {
         let (env, _origin) = registered();
-        create(&env, "origin", "alpha");
+        context(&env, "origin", "alpha");
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
 
@@ -3670,14 +3667,14 @@ mod tests {
     fn a_reload_keeps_the_filter() {
         let (env, _origin) = registered();
         for name in ["alpha", "beta", "beth"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.keys(&[KeyCode::Char('/'), KeyCode::Char('b'), KeyCode::Enter]);
         app.key(KeyCode::Char('j'));
         let selected = app.contexts.selected_key().unwrap().to_string();
-        create(&env, "origin", "bolt");
+        context(&env, "origin", "bolt");
         app.key(KeyCode::Char('R'));
 
         assert_eq!(app.contexts.row_count(), 3, "the new match must show");
@@ -3690,7 +3687,7 @@ mod tests {
     fn statuses_landing_while_filtered_survive_the_dismiss() {
         let (env, _origin) = registered();
         for name in ["alpha", "beta"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
 
@@ -3715,7 +3712,7 @@ mod tests {
 
         let (env, _origin) = registered();
         for name in ["alpha", "beta"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
         render(&mut app);
@@ -3740,7 +3737,7 @@ mod tests {
 
         let (env, _origin) = registered();
         for name in ["alpha", "beta", "beth"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
         render(&mut app);
@@ -3796,7 +3793,7 @@ mod tests {
     fn typing_in_the_filter_reselects_the_top_match() {
         let (env, _origin) = registered();
         for name in ["match-one", "match-two", "other"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mux = running(&env.cfg, None);
         let mut app = app(&env.cfg, mux.clone());
@@ -3886,7 +3883,7 @@ mod tests {
     #[test]
     fn polling_only_runs_with_status_columns() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
 
         // Without status columns nothing polls in the background.
         let mut app = app(&env.cfg, FakeMux::default());
@@ -3909,7 +3906,7 @@ mod tests {
     #[test]
     fn q_and_shift_r_stay_live_under_popups() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         app.key(KeyCode::Char('?'));
@@ -3927,7 +3924,7 @@ mod tests {
     fn page_keys_move_by_a_page() {
         let (env, _origin) = registered();
         for name in ["one", "two", "three"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
         app.contexts.page = 2;
@@ -3948,7 +3945,7 @@ mod tests {
 
         let (env, _origin) = registered();
         for name in ["one", "two"] {
-            create(&env, "origin", name);
+            context(&env, "origin", name);
         }
         let mut app = app(&env.cfg, FakeMux::default());
         render(&mut app); // record the panel areas for hit-testing
@@ -3985,7 +3982,7 @@ mod tests {
     #[test]
     fn footer_and_titles_render() {
         let (env, _origin) = registered();
-        create(&env, "origin", "one");
+        context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
 
         let text = render(&mut app);

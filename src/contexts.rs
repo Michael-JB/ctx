@@ -507,26 +507,15 @@ pub fn prunable(cfg: &Config, now: SystemTime) -> Vec<Context> {
 mod tests {
     use super::*;
     use crate::checkout;
-    use crate::config::fixtures::{TestEnv, test_env};
+    use crate::config::fixtures::test_env;
     use crate::git::fixtures::git;
+    use crate::lifecycle::fixtures::{co, context};
     use crate::repos::fixtures::registered;
-
-    fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
-        crate::lifecycle::fixtures::create_context(&env.cfg, repo, name, None).unwrap()
-    }
-
-    /// The context's only checkout.
-    fn co(ctx: &Context) -> &Path {
-        let [checkout] = ctx.checkouts.as_slice() else {
-            panic!("{} holds {} checkouts", ctx.name, ctx.checkouts.len());
-        };
-        &checkout.path
-    }
 
     #[test]
     fn a_generated_name_avoids_the_first_name_of_a_renamed_context() {
         let (env, _origin) = registered();
-        let first = create(&env, "origin", "holy-tiger");
+        let first = context(&env, "origin", "holy-tiger");
         rename_context(&env.cfg, &first, "better").unwrap();
 
         let err = random_name_from(&env.cfg, &["holy"], &["tiger"]).expect_err("none is free");
@@ -548,7 +537,7 @@ mod tests {
     #[test]
     fn random_name_avoids_live_and_archived_names() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "holy-tiger");
+        let ctx = context(&env, "origin", "holy-tiger");
         archive_context(&ctx).unwrap();
 
         let name = random_name_from(&env.cfg, &["holy"], &["tiger", "otter"]).unwrap();
@@ -559,7 +548,7 @@ mod tests {
     #[test]
     fn random_name_fails_when_all_names_are_taken() {
         let (env, _origin) = registered();
-        create(&env, "origin", "holy-tiger");
+        context(&env, "origin", "holy-tiger");
 
         let err = random_name_from(&env.cfg, &["holy"], &["tiger"]).expect_err("must fail");
 
@@ -570,7 +559,7 @@ mod tests {
     fn list_contexts_returns_created_contexts() {
         let (env, _origin) = registered();
 
-        let created = create(&env, "origin", "feat");
+        let created = context(&env, "origin", "feat");
 
         assert_eq!(list_contexts(&env.cfg), vec![created]);
     }
@@ -580,7 +569,7 @@ mod tests {
         // A `git worktree add` from inside a checkout lands a sibling
         // directory whose `.git` is a file, not a clone; it is not a checkout.
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "task");
+        let ctx = context(&env, "origin", "task");
         let phantom = ctx.path.join("phantom");
         git(&["worktree", "add", &phantom.to_string_lossy()], co(&ctx));
 
@@ -590,7 +579,7 @@ mod tests {
     #[test]
     fn list_contexts_skips_directories_that_are_not_contexts() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         std::fs::create_dir_all(env.cfg.contexts_dir.join("stray").join("sub")).unwrap();
 
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
@@ -599,7 +588,7 @@ mod tests {
     #[test]
     fn find_root_resolves_from_anywhere_inside_a_context() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert_eq!(find_root(&ctx.path), Some(ctx.path.as_path()));
         assert_eq!(find_root(&co(&ctx).join(".git")), Some(ctx.path.as_path()));
@@ -619,10 +608,10 @@ mod tests {
     #[test]
     fn list_contexts_sorts_last_touched_first_then_by_name() {
         let (env, _origin) = registered();
-        let older = create(&env, "origin", "older");
-        let newer = create(&env, "origin", "newer");
-        let b = create(&env, "origin", "b");
-        let a = create(&env, "origin", "a");
+        let older = context(&env, "origin", "older");
+        let newer = context(&env, "origin", "newer");
+        let b = context(&env, "origin", "b");
+        let a = context(&env, "origin", "a");
         set_touched(&older, 1_000);
         set_touched(&newer, 2_000);
         set_touched(&b, 3_000);
@@ -641,9 +630,9 @@ mod tests {
     #[test]
     fn creating_a_context_counts_as_touching_it() {
         let (env, _origin) = registered();
-        let old = create(&env, "origin", "old");
+        let old = context(&env, "origin", "old");
         set_touched(&old, 1_000);
-        let fresh = create(&env, "origin", "fresh");
+        let fresh = context(&env, "origin", "fresh");
 
         assert_eq!(list_contexts(&env.cfg), vec![fresh, old]);
     }
@@ -651,7 +640,7 @@ mod tests {
     #[test]
     fn is_stale_after_a_day_untouched() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         let now = SystemTime::now();
         let day = std::time::Duration::from_secs(86_400);
 
@@ -666,7 +655,7 @@ mod tests {
     fn find_context_resolves_by_name() {
         let (env, _origin) = registered();
 
-        let created = create(&env, "origin", "feat");
+        let created = context(&env, "origin", "feat");
 
         assert_eq!(find_context(&env.cfg, "feat").unwrap(), created);
     }
@@ -683,7 +672,7 @@ mod tests {
     #[test]
     fn archive_keeps_the_directory_in_place() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         archive_context(&ctx).unwrap();
 
@@ -695,7 +684,7 @@ mod tests {
     #[test]
     fn archive_stamps_when_it_happened() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         assert_eq!(archived_at(&ctx), None);
 
         let before = SystemTime::now();
@@ -708,9 +697,9 @@ mod tests {
     #[test]
     fn list_archived_sorts_most_recently_archived_first() {
         let (env, _origin) = registered();
-        let older = create(&env, "origin", "older");
+        let older = context(&env, "origin", "older");
         archive_context(&older).unwrap();
-        let newer = create(&env, "origin", "newer");
+        let newer = context(&env, "origin", "newer");
         archive_context(&newer).unwrap();
         set_mtime(&archived_marker(&older), 1_000);
         set_mtime(&archived_marker(&newer), 2_000);
@@ -721,7 +710,7 @@ mod tests {
     #[test]
     fn archive_refuses_an_archived_context() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         archive_context(&ctx).unwrap();
 
         let err = archive_context(&ctx).expect_err("must reject");
@@ -733,7 +722,7 @@ mod tests {
     #[test]
     fn find_archived_resolves_by_name() {
         let (env, _origin) = registered();
-        let archived = create(&env, "origin", "feat");
+        let archived = context(&env, "origin", "feat");
         archive_context(&archived).unwrap();
 
         assert_eq!(find_archived(&env.cfg, "feat").unwrap(), archived);
@@ -742,9 +731,9 @@ mod tests {
     #[test]
     fn find_any_resolves_live_and_archived_contexts() {
         let (env, _origin) = registered();
-        let archived = create(&env, "origin", "cold");
+        let archived = context(&env, "origin", "cold");
         archive_context(&archived).unwrap();
-        let live = create(&env, "origin", "hot");
+        let live = context(&env, "origin", "hot");
 
         assert_eq!(find_any(&env.cfg, "cold").unwrap(), archived);
         assert_eq!(find_any(&env.cfg, "hot").unwrap(), live);
@@ -771,7 +760,7 @@ mod tests {
     #[test]
     fn unarchive_restores_the_context() {
         let (env, _origin) = registered();
-        let created = create(&env, "origin", "feat");
+        let created = context(&env, "origin", "feat");
         let archived = created.clone();
         archive_context(&archived).unwrap();
 
@@ -785,7 +774,7 @@ mod tests {
     #[test]
     fn rename_keeps_the_directory_and_the_branch() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         let renamed = rename_context(&env.cfg, &ctx, "better").unwrap();
 
@@ -799,7 +788,7 @@ mod tests {
     #[test]
     fn rename_keeps_an_archived_context_archived() {
         let (env, _origin) = registered();
-        let archived = create(&env, "origin", "feat");
+        let archived = context(&env, "origin", "feat");
         archive_context(&archived).unwrap();
 
         let renamed = rename_context(&env.cfg, &archived, "better").unwrap();
@@ -812,9 +801,9 @@ mod tests {
     #[test]
     fn rename_rejects_a_taken_name() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
-        create(&env, "origin", "live");
-        archive_context(&create(&env, "origin", "cold")).unwrap();
+        let ctx = context(&env, "origin", "feat");
+        context(&env, "origin", "live");
+        archive_context(&context(&env, "origin", "cold")).unwrap();
 
         let err = rename_context(&env.cfg, &ctx, "live").expect_err("must reject");
         assert!(err.to_string().contains("is already used"));
@@ -829,7 +818,7 @@ mod tests {
     #[test]
     fn rename_rejects_the_current_name() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         for name in ["feat", " feat "] {
             let err = rename_context(&env.cfg, &ctx, name).expect_err("must reject");
@@ -840,7 +829,7 @@ mod tests {
     #[test]
     fn rename_rejects_names_unfit_for_contexts() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         for name in ["", "a/b", "-x", "feat~1", "x.deleting"] {
             rename_context(&env.cfg, &ctx, name).expect_err("must reject");
@@ -851,7 +840,7 @@ mod tests {
     #[test]
     fn remove_context_deletes_the_directory() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         remove_context(&ctx).unwrap();
 
@@ -862,8 +851,8 @@ mod tests {
     #[test]
     fn interrupted_removals_are_hidden_and_swept() {
         let (env, _origin) = registered();
-        let kept = create(&env, "origin", "live");
-        let doomed = create(&env, "origin", "feat");
+        let kept = context(&env, "origin", "live");
+        let doomed = context(&env, "origin", "feat");
         // An interrupted remove_context leaves the renamed checkout behind.
         let leftover = doomed.path.with_file_name("feat.deleting");
         std::fs::rename(&doomed.path, &leftover).unwrap();
@@ -879,7 +868,7 @@ mod tests {
     #[test]
     fn remove_context_replaces_a_stale_leftover() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         let stale = ctx.path.with_file_name("feat.deleting");
         std::fs::create_dir(&stale).unwrap();
         std::fs::write(stale.join("junk"), "x\n").unwrap();
@@ -893,7 +882,7 @@ mod tests {
     #[test]
     fn staged_removal_hides_the_context_until_finished() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "one");
+        let ctx = context(&env, "origin", "one");
 
         let doomed = stage_removal(&ctx).unwrap();
 
