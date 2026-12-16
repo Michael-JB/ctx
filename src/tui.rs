@@ -1858,7 +1858,7 @@ enum Teardown {
 fn open_pr(checkout: &Checkout) -> Result<(), String> {
     let remote = git_quiet(&["remote", "get-url", "origin"], Some(&checkout.path))
         .map_err(|err| err.to_string())?;
-    let command = forge::pr_view_command(remote.trim());
+    let command = forge::of(remote.trim()).pr_view_command();
     let result = new_command(&command[0])
         .args(&command[1..])
         .current_dir(&checkout.path)

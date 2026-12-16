@@ -135,7 +135,7 @@ fn elapsed(seconds: f64) -> String {
 pub fn pr_status(target: Target) -> Option<String> {
     let remote = run_argv(&["git", "remote", "get-url", "origin"], target)?;
     let branch = run_argv(&["git", "branch", "--show-current"], target)?;
-    forge::pr_status(&remote, &branch, |argv| run_argv(argv, target))
+    forge::of(&remote).pr_status(&remote, &branch, &|argv| run_argv(argv, target))
 }
 
 // Compact display forms per built-in; colour still keys on the status word.
