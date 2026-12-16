@@ -1,6 +1,7 @@
 //! Status column providers: user commands plus the built-ins.
 
 mod agent;
+mod command;
 mod pr;
 
 pub use agent::{agent_status_file, set_agent_status};
@@ -10,12 +11,12 @@ use std::time::Duration;
 use crate::checkout;
 use crate::config::{Config, StatusBuiltin, StatusColumn, StatusSource};
 use crate::contexts::{Checkout, Context};
-use crate::proc::{carry_env, first_line, new_command};
+use crate::proc::carry_env;
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-/// A status that ctx reads itself.
-trait Source: Sync {
+/// Something that fills a status column.
+trait Source {
     /// Whether there is one value per context, not one per checkout.
     fn context_scoped(&self) -> bool {
         false
@@ -37,32 +38,13 @@ trait Source: Sync {
     }
 }
 
-fn source(builtin: StatusBuiltin) -> &'static dyn Source {
-    match builtin {
-        StatusBuiltin::Agent => &agent::Agent,
-        StatusBuiltin::Pr => &pr::Pr,
+/// What fills the column.
+fn source(column: &StatusColumn) -> Box<dyn Source + '_> {
+    match &column.source {
+        StatusSource::Command(command) => Box::new(command::Command(command)),
+        StatusSource::Builtin(StatusBuiltin::Agent) => Box::new(agent::Agent),
+        StatusSource::Builtin(StatusBuiltin::Pr) => Box::new(pr::Pr),
     }
-}
-
-/// One checkout of a context. Checkout-scoped providers report on this.
-#[derive(Clone, Copy)]
-pub struct Target<'a> {
-    pub ctx: &'a Context,
-    pub checkout: &'a Checkout,
-}
-
-/// The `command` provider: the first line a user-configured shell
-/// command prints, run in the checkout.
-///
-/// Failures (non-zero exit, timeout, missing executable) yield None: the
-/// contract is "produce a status or stay quiet", so a broken or inapplicable
-/// provider must not break listings.
-pub fn command_status(target: Target, command: &str) -> Option<String> {
-    let mut cmd = new_command("sh");
-    cmd.args(["-c", command])
-        .current_dir(&target.checkout.path)
-        .envs(target.checkout.env(&target.ctx.name));
-    first_line(cmd, TIMEOUT)
 }
 
 /// A cell's display form: its leading word mapped through the built-in's icons.
@@ -74,11 +56,7 @@ pub fn cell_icon(column: &StatusColumn, cell: &str, nerd_font: bool) -> String {
         Some((word, rest)) => (word, rest),
         None => (cell, ""),
     };
-    let display = match &column.source {
-        StatusSource::Builtin(builtin) => source(*builtin).icon(word, nerd_font),
-        StatusSource::Command(_) => None,
-    }
-    .unwrap_or(word);
+    let display = source(column).icon(word, nerd_font).unwrap_or(word);
     if rest.is_empty() {
         display.to_string()
     } else {
@@ -119,22 +97,15 @@ pub const STATUS_STYLES: &[(&str, &str)] = &[
 
 /// Seconds between runs of a column's provider; 0 means every ask.
 pub fn refresh_interval(column: &StatusColumn) -> f64 {
-    if let Some(interval) = column.interval {
-        return interval;
-    }
-    match &column.source {
-        StatusSource::Builtin(builtin) => source(*builtin).default_interval(),
-        StatusSource::Command(_) => 0.0,
-    }
+    column
+        .interval
+        .unwrap_or_else(|| source(column).default_interval())
 }
 
 /// Whether a column has one value per context (true) or one value per
 /// checkout (false).
 pub fn context_scoped(column: &StatusColumn) -> bool {
-    match &column.source {
-        StatusSource::Builtin(builtin) => source(*builtin).context_scoped(),
-        StatusSource::Command(_) => false,
-    }
+    source(column).context_scoped()
 }
 
 /// A column's value for a context and one of its checkouts. A
@@ -144,21 +115,12 @@ pub fn column_status(
     checkout: Option<&Checkout>,
     column: &StatusColumn,
 ) -> Option<String> {
-    match &column.source {
-        StatusSource::Builtin(builtin) => source(*builtin).value(ctx, checkout),
-        StatusSource::Command(command) => command_status(
-            Target {
-                ctx,
-                checkout: checkout?,
-            },
-            command,
-        ),
-    }
+    source(column).value(ctx, checkout)
 }
 
 /// Compact git state: `*` for uncommitted changes, `↑n` for unpushed commits.
-pub fn git_state(target: Target) -> String {
-    let path = &target.checkout.path;
+pub fn git_state(checkout: &Checkout) -> String {
+    let path = &checkout.path;
     // Both probes can idle up to the timeout; overlap them.
     let (dirty, unpushed) = std::thread::scope(|scope| {
         let dirty = scope.spawn(carry_env(|| checkout::looks_dirty(path, TIMEOUT)));
@@ -186,9 +148,7 @@ pub fn status_cells(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>) ->
             .iter()
             .map(|column| scope.spawn(carry_env(move || column_status(ctx, checkout, column))))
             .collect();
-        let state = checkout
-            .map(|checkout| git_state(Target { ctx, checkout }))
-            .unwrap_or_default();
+        let state = checkout.map(git_state).unwrap_or_default();
         let cells: Vec<Option<String>> = columns
             .into_iter()
             .map(|handle| handle.join().unwrap_or(None))
@@ -230,11 +190,8 @@ mod tests {
     }
 
     /// The context's only checkout, as a provider target.
-    fn target(ctx: &Context) -> Target<'_> {
-        Target {
-            ctx,
-            checkout: &ctx.checkouts[0],
-        }
+    fn command_status(ctx: &Context, command: &str) -> Option<String> {
+        command::Command(command).value(ctx, ctx.checkouts.first())
     }
 
     fn set_mtime_secs_ago(path: &PathBuf, ago: u64) {
@@ -309,7 +266,7 @@ mod tests {
         let (_env, ctx) = context();
 
         assert_eq!(
-            command_status(target(&ctx), "printf 'working\\nextra'").as_deref(),
+            command_status(&ctx, "printf 'working\\nextra'").as_deref(),
             Some("working")
         );
     }
@@ -319,7 +276,7 @@ mod tests {
         let (_env, ctx) = context();
 
         assert_eq!(
-            command_status(target(&ctx), "cat README.md").as_deref(),
+            command_status(&ctx, "cat README.md").as_deref(),
             Some("hello")
         );
     }
@@ -329,7 +286,7 @@ mod tests {
         let (_env, ctx) = context();
 
         assert_eq!(
-            command_status(target(&ctx), "echo \"$CTX_REPO/$CTX_NAME\"").as_deref(),
+            command_status(&ctx, "echo \"$CTX_REPO/$CTX_NAME\"").as_deref(),
             Some("origin/feat")
         );
     }
@@ -361,7 +318,7 @@ mod tests {
         let (_env, ctx) = context();
 
         let start = std::time::Instant::now();
-        let cell = command_status(target(&ctx), "sleep 5 & echo working");
+        let cell = command_status(&ctx, "sleep 5 & echo working");
 
         assert_eq!(cell, None);
         assert!(
@@ -394,8 +351,8 @@ mod tests {
     fn command_status_swallows_failures_and_silence() {
         let (_env, ctx) = context();
 
-        assert_eq!(command_status(target(&ctx), "cat no-such-file"), None);
-        assert_eq!(command_status(target(&ctx), "true"), None);
+        assert_eq!(command_status(&ctx, "cat no-such-file"), None);
+        assert_eq!(command_status(&ctx, "true"), None);
     }
 
     #[test]
@@ -530,7 +487,7 @@ mod tests {
     fn git_state_is_empty_for_a_clean_checkout() {
         let (_env, ctx) = context();
 
-        assert_eq!(git_state(target(&ctx)), "");
+        assert_eq!(git_state(&ctx.checkouts[0]), "");
     }
 
     #[test]
@@ -539,7 +496,7 @@ mod tests {
         commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
         std::fs::write(ctx.checkouts[0].path.join("scratch.txt"), "x\n").unwrap();
 
-        assert_eq!(git_state(target(&ctx)), "* ↑1");
+        assert_eq!(git_state(&ctx.checkouts[0]), "* ↑1");
     }
 
     #[test]
