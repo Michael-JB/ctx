@@ -1,13 +1,12 @@
 //! Status column providers: user commands plus the built-ins.
 
-use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use crate::config::{Config, StatusBuiltin, StatusColumn, StatusSource};
 use crate::contexts::{self, Checkout, Context};
 use crate::forge;
-use crate::proc::{carry_env, new_command};
+use crate::proc::{carry_env, first_line, new_command};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -24,42 +23,10 @@ pub struct Target<'a> {
 /// contract is "produce a status or stay quiet", so a broken or inapplicable
 /// provider must not break listings.
 fn run(mut cmd: Command, target: Target) -> Option<String> {
-    use wait_timeout::ChildExt;
-
     cmd.current_dir(&target.checkout.path)
         .env("CTX_NAME", &target.ctx.name)
-        .env("CTX_REPO", &target.checkout.repo)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let deadline = std::time::Instant::now() + TIMEOUT;
-    let mut child = cmd.spawn().ok()?;
-    // Drain stdout on a thread so a chatty provider can't fill the pipe and
-    // deadlock against the timed wait. The result comes over a channel: the
-    // timeout must bound the read as well as the wait, because a spawned
-    // grandchild can hold the pipe open long after the provider exits.
-    let mut stdout = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        let _ = tx.send(buf);
-    });
-    let status = match child.wait_timeout(TIMEOUT).ok()? {
-        Some(status) => status,
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-    };
-    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-    let buf = rx.recv_timeout(remaining).ok()?;
-    if !status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&buf);
-    let first = text.trim().lines().next()?.trim().to_string();
-    Some(first)
+        .env("CTX_REPO", &target.checkout.repo);
+    first_line(cmd, TIMEOUT)
 }
 
 fn run_argv(argv: &[&str], target: Target) -> Option<String> {
@@ -128,14 +95,6 @@ fn elapsed(seconds: f64) -> String {
     } else {
         format!("{}d{}h", whole / 86_400, whole % 86_400 / 3600)
     }
-}
-
-/// The `github` built-in: the latest PR of the checkout's branch as one
-/// word. No PR reads as no status.
-pub fn pr_status(target: Target) -> Option<String> {
-    let remote = run_argv(&["git", "remote", "get-url", "origin"], target)?;
-    let branch = run_argv(&["git", "branch", "--show-current"], target)?;
-    forge::of(&remote).pr_status(&remote, &branch, &|argv| run_argv(argv, target))
 }
 
 // Compact display forms per built-in; colour still keys on the status word.
@@ -252,7 +211,9 @@ pub fn column_status(
     match &column.source {
         StatusSource::Builtin(StatusBuiltin::Agent) => agent_status(ctx),
         StatusSource::Command(command) => command_status(target?, command),
-        StatusSource::Builtin(StatusBuiltin::GitHub) => pr_status(target?),
+        StatusSource::Builtin(StatusBuiltin::GitHub) => {
+            forge::pr_status(&target?.checkout.path, TIMEOUT)
+        }
     }
 }
 
@@ -379,7 +340,10 @@ mod tests {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
 
-        assert_eq!(pr_status(target(&ctx)).as_deref(), Some("failing"));
+        assert_eq!(
+            forge::pr_status(&ctx.checkouts[0].path, TIMEOUT).as_deref(),
+            Some("failing")
+        );
     }
 
     #[test]
@@ -387,7 +351,7 @@ mod tests {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "exit 0");
 
-        assert_eq!(pr_status(target(&ctx)), None);
+        assert_eq!(forge::pr_status(&ctx.checkouts[0].path, TIMEOUT), None);
     }
 
     #[test]
@@ -607,7 +571,7 @@ mod tests {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "exit 1");
 
-        assert_eq!(pr_status(target(&ctx)), None);
+        assert_eq!(forge::pr_status(&ctx.checkouts[0].path, TIMEOUT), None);
     }
 
     #[test]

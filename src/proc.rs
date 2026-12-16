@@ -6,7 +6,8 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// A command for `program`.
 pub(crate) fn new_command(program: &str) -> Command {
@@ -46,6 +47,45 @@ pub(crate) fn env_vars() -> BTreeMap<String, String> {
     #[cfg(test)]
     test_env::overlay(&mut env);
     env
+}
+
+/// The first line a command prints, or None if it fails, prints nothing or
+/// takes longer than `timeout`.
+pub(crate) fn first_line(mut cmd: Command, timeout: Duration) -> Option<String> {
+    use std::io::Read;
+
+    use wait_timeout::ChildExt;
+
+    cmd.stdout(Stdio::piped()).stderr(Stdio::null());
+    let deadline = std::time::Instant::now() + timeout;
+    let mut child = cmd.spawn().ok()?;
+    // Drain stdout on a thread so a chatty provider can't fill the pipe and
+    // deadlock against the timed wait. The result comes over a channel: the
+    // timeout must bound the read as well as the wait, because a spawned
+    // grandchild can hold the pipe open long after the provider exits.
+    let mut stdout = child.stdout.take()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
+    let status = match child.wait_timeout(timeout).ok()? {
+        Some(status) => status,
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+    };
+    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+    let buf = rx.recv_timeout(remaining).ok()?;
+    if !status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let first = text.trim().lines().next()?.trim().to_string();
+    Some(first)
 }
 
 /// The home directory of a passwd entry produced by `lookup`.

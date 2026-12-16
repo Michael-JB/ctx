@@ -23,10 +23,9 @@ use tui_input::backend::crossterm::EventHandler;
 use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
 use crate::errors::{CtxError, Result as CtxResult};
-use crate::git::git_quiet;
 use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::Multiplexer;
-use crate::proc::{carry_env, new_command};
+use crate::proc::carry_env;
 use crate::{checkout, forge, repos, status};
 
 use checklist::{Checklist, ChecklistStep};
@@ -1669,7 +1668,7 @@ impl CtxTui {
             let failures: Vec<String> = ctx
                 .checkouts
                 .iter()
-                .filter_map(|checkout| open_pr(checkout).err())
+                .filter_map(|checkout| forge::open_pr(&checkout.path).err())
                 .collect();
             // It is normal that some repos of a context have no PR.
             let alert = if ctx.checkouts.is_empty() {
@@ -1853,27 +1852,6 @@ impl CtxTui {
 enum Teardown {
     Archive,
     Delete,
-}
-
-fn open_pr(checkout: &Checkout) -> Result<(), String> {
-    let remote = git_quiet(&["remote", "get-url", "origin"], Some(&checkout.path))
-        .map_err(|err| err.to_string())?;
-    let command = forge::of(remote.trim()).pr_view_command();
-    let result = new_command(&command[0])
-        .args(&command[1..])
-        .current_dir(&checkout.path)
-        .output()
-        .map_err(|err| err.to_string())?;
-    if !result.status.success() {
-        let stderr = String::from_utf8_lossy(&result.stderr);
-        let detail = stderr.trim();
-        return Err(if detail.is_empty() {
-            "could not open the PR".to_string()
-        } else {
-            detail.to_string()
-        });
-    }
-    Ok(())
 }
 
 fn fetch_cell(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>, index: usize) -> CellValue {
