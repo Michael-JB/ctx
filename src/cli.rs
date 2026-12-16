@@ -4,8 +4,6 @@ use std::time::SystemTime;
 
 use clap::{Args, Parser, Subcommand};
 
-use crate::builtins::claude::trust as claude_trust;
-use crate::claude_hook;
 use crate::config::{Config, ConfigError, load_config};
 use crate::contexts;
 use crate::dates;
@@ -50,7 +48,7 @@ struct Cli {
 /// How a new context's session starts.
 #[derive(Args, Default)]
 struct SessionArgs {
-    /// Pass a value to the layout's builtin panes (e.g. prompt=... for claude).
+    /// Pass a value to the layout's builtin panes, as key=value.
     #[arg(short = 's', long = "set", value_name = "KEY=VALUE")]
     assignments: Vec<String>,
     /// Start the session without attaching to it.
@@ -127,19 +125,16 @@ enum Commands {
     /// Commands that only ctx itself runs.
     #[command(subcommand, hide = true)]
     Internal(InternalCommands),
-    /// Entry points backing the builtins.
-    #[command(subcommand, hide = true)]
-    Builtin(BuiltinCommands),
+    /// A builtin's own commands, which its tool calls.
+    #[command(hide = true)]
+    Builtin {
+        name: String,
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Manage registered repositories.
     #[command(subcommand)]
     Repo(RepoCommands),
-}
-
-#[derive(Subcommand)]
-enum BuiltinCommands {
-    /// Adapters for Claude Code.
-    #[command(subcommand)]
-    Claude(ClaudeCommands),
 }
 
 #[derive(Subcommand)]
@@ -150,16 +145,6 @@ enum InternalCommands {
         #[arg(last = true, required = true)]
         command: Vec<String>,
     },
-}
-
-#[derive(Subcommand)]
-enum ClaudeCommands {
-    /// Feed the agent status column from a Claude Code hook event on stdin.
-    StatusHook,
-    /// Mark directories as trusted so Claude Code skips its trust dialogs:
-    /// inside a context, the context's directory and its checkouts;
-    /// otherwise the current directory.
-    Trust,
 }
 
 #[derive(Subcommand)]
@@ -585,7 +570,7 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
         Commands::Migrate
             | Commands::AgentDocs
             | Commands::Changelog
-            | Commands::Builtin(_)
+            | Commands::Builtin { .. }
             | Commands::Internal(_)
     );
     if reads_contexts && crate::migrate::pending(&deps.cfg) {
@@ -631,26 +616,21 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
         Commands::Internal(InternalCommands::InRepo { command }) => {
             crate::picker::run(&std::env::current_dir()?, &deps.cfg.theme, &command)?;
         }
-        Commands::Builtin(BuiltinCommands::Claude(command)) => {
+        Commands::Builtin { name, args } => {
+            let Some(builtin) = crate::builtins::find(&name) else {
+                return msg(format!("unknown builtin '{name}'"));
+            };
             let cwd = std::env::current_dir()?;
-            match command {
-                ClaudeCommands::StatusHook => {
-                    let mut raw = String::new();
-                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
-                    claude_hook::handle(&raw, &cwd);
-                }
-                ClaudeCommands::Trust => {
-                    // In a context, trust the checkouts too, not only the directory
-                    // the agent starts in.
-                    let dirs = match contexts::containing(&cwd) {
-                        Some(ctx) => std::iter::once(ctx.path)
-                            .chain(ctx.checkouts.into_iter().map(|checkout| checkout.path))
-                            .collect(),
-                        None => vec![cwd],
-                    };
-                    claude_trust::trust(&dirs)
-                }
-            }
+            let place = contexts::containing(&cwd).map(|ctx| lifecycle::place(&ctx));
+            builtin
+                .run(crate::builtins::Call {
+                    args: &args,
+                    cwd: &cwd,
+                    place: place.as_ref(),
+                    input: &mut std::io::stdin(),
+                    set_status: &|state| status::set_agent_status(&cwd, state),
+                })
+                .map_err(CtxError::Msg)?;
         }
         Commands::Repo(command) => return cmd_repo(deps, io, &command),
     }

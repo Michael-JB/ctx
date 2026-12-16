@@ -1,11 +1,12 @@
 //! The `claude` builtin: Claude Code in a pane.
 
+mod hook;
 pub mod transcripts;
-pub mod trust;
+mod trust;
 
 use std::path::{Path, PathBuf};
 
-use super::{Builtin, Launch, Place};
+use super::{Builtin, Call, Launch, Place};
 use crate::proc::quote;
 
 // Claude starts in the context's directory, the parent of the checkouts.
@@ -67,6 +68,37 @@ impl Builtin for Claude {
             .map(|dir| std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone()))
             .collect();
         trust::trust(&resolved);
+    }
+
+    fn run(&self, call: Call) -> Result<(), String> {
+        match call.args.first().map(String::as_str) {
+            // Claude Code's hooks call this with a hook event on stdin.
+            Some("status-hook") => {
+                let mut raw = String::new();
+                call.input
+                    .read_to_string(&mut raw)
+                    .map_err(|err| err.to_string())?;
+                match hook::update(&raw) {
+                    Some(hook::Update::Set(state)) => (call.set_status)(Some(state)),
+                    Some(hook::Update::Clear) => (call.set_status)(None),
+                    None => {}
+                }
+                Ok(())
+            }
+            // The pane's command calls this before it starts Claude Code,
+            // which then skips its trust dialogs.
+            Some("trust") => {
+                let dirs = match call.place {
+                    Some(place) => std::iter::once(place.dir.clone())
+                        .chain(place.checkouts.iter().cloned())
+                        .collect(),
+                    None => vec![call.cwd.to_path_buf()],
+                };
+                trust::trust(&dirs);
+                Ok(())
+            }
+            _ => Err("usage: ctx builtin claude <status-hook|trust>".to_string()),
+        }
     }
 
     fn directory_moved(&self, from: &Path, to: &Path) {

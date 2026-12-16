@@ -32,6 +32,19 @@ pub struct Place {
     pub env_file: PathBuf,
 }
 
+/// One run of `ctx builtin <name> <args>`. A builtin's tool uses these
+/// commands to call back into ctx.
+pub struct Call<'a> {
+    pub args: &'a [String],
+    pub cwd: &'a Path,
+    /// The context that `cwd` is in.
+    pub place: Option<&'a Place>,
+    pub input: &'a mut dyn std::io::Read,
+    /// Records what the tool is doing in the context of `cwd`, as one
+    /// word; None clears it. Does nothing outside a context.
+    pub set_status: &'a dyn Fn(Option<&str>),
+}
+
 pub trait Builtin: Sync {
     /// The name that a layout refers to the builtin by.
     fn name(&self) -> &'static str;
@@ -47,6 +60,11 @@ pub trait Builtin: Sync {
 
     /// Checkouts were added to a context whose session is running.
     fn checkouts_added(&self, _checkouts: &[PathBuf]) {}
+
+    /// Run one of the builtin's own commands.
+    fn run(&self, _call: Call) -> Result<(), String> {
+        Err(format!("the {} builtin has no commands", self.name()))
+    }
 
     /// A context's directory moved from `from` to `to`.
     ///
