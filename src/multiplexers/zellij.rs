@@ -287,25 +287,9 @@ impl Multiplexer for ZellijMultiplexer {
 
     fn kill(&self, key: &str) -> Result<(), MultiplexerError> {
         let session = session_name(key);
-        let output = new_command("zellij")
-            .args(["delete-session", "--force", &session])
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|err| MultiplexerError(err.to_string()))?;
-        if !output.status.success() {
-            return Err(super::CmdError {
-                argv: vec![
-                    "zellij".to_string(),
-                    "delete-session".to_string(),
-                    "--force".to_string(),
-                    session,
-                ],
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            }
-            .into());
-        }
-        Ok(())
+        let mut cmd = new_command("zellij");
+        cmd.args(["delete-session", "--force", &session]);
+        run_zellij(cmd, format!("zellij could not delete '{session}'"))
     }
 }
 
