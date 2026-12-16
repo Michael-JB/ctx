@@ -463,7 +463,7 @@ mod tests {
 
         assert_eq!(expand_user("~root"), root_home);
         assert_eq!(expand_user("~root/repos"), root_home.join("repos"));
-        // Unknown users stay verbatim, like Python's expanduser.
+        // Unknown users stay verbatim.
         assert_eq!(
             expand_user("~no-such-user-xyz/repos"),
             PathBuf::from("~no-such-user-xyz/repos")

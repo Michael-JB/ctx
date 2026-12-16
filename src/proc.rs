@@ -243,7 +243,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn quote_matches_python_shlex() {
+    fn quote_quotes_only_what_a_shell_would_split() {
         assert_eq!(quote(""), "''");
         assert_eq!(quote("plain-word_1.txt"), "plain-word_1.txt");
         assert_eq!(quote("two words"), "'two words'");

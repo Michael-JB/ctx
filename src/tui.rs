@@ -2,8 +2,8 @@
 //!
 //! One thread owns all state: the event loop below receives key input,
 //! timer ticks, and worker results over a channel and mutates the app in
-//! response. Anything subprocess-heavy (creates, archives, status probes)
-//! runs on worker threads that only ever report back as events.
+//! response. Slow work (creates, deletes, status probes) runs on worker
+//! threads that only ever report back as events.
 
 mod bindings;
 mod checklist;
@@ -2070,7 +2070,7 @@ mod tests {
     }
 
     #[test]
-    fn tab_cycles_panels_like_textual_focus() {
+    fn tab_cycles_panels() {
         let (env, _origin) = registered();
         context(&env, "origin", "one");
         let mut app = app(&env.cfg, FakeMux::default());
