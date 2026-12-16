@@ -1,13 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use crate::checkout;
 use crate::config::Config;
 use crate::errors::{CtxError, Result, msg};
 use crate::proc::new_command;
 
 // ctx stores a context's state here.
-const META_DIR: &str = ".ctx";
+pub(crate) const META_DIR: &str = ".ctx";
 
 /// A full clone of a registered repo, inside a context.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -409,16 +408,11 @@ pub fn reload(ctx: &Context) -> Context {
     read(&ctx.path, ctx.name.clone())
 }
 
-/// The branch that a checkout added to the context works on.
-pub fn branch_of(cfg: &Config, ctx: &Context) -> String {
-    // A renamed context keeps its first branch name, so read the branch
-    // from an existing checkout. Without one, derive it from the directory,
-    // which carries the first name too.
-    ctx.checkouts
-        .iter()
-        .map(|checkout| checkout::current_branch(&checkout.path))
-        .find(|branch| !branch.is_empty())
-        .unwrap_or_else(|| branch_for(cfg, &dir_name(&ctx.path)))
+/// The branch the context's checkouts were created on. A rename does not
+/// change it.
+pub fn first_branch(cfg: &Config, ctx: &Context) -> String {
+    // The directory carries the first name.
+    branch_for(cfg, &dir_name(&ctx.path))
 }
 
 /// Archive a context. Its directory does not move.
@@ -532,6 +526,7 @@ pub fn prune_archive(cfg: &Config, now: SystemTime) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checkout;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::{commit_file, git, origin_repo};
     use crate::repos;
