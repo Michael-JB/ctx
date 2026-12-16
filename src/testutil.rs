@@ -177,7 +177,7 @@ pub fn test_env() -> TestEnv {
     let cfg = Config {
         contexts_dir: dir.path().join("contexts"),
         repos_dir: dir.path().join("repos"),
-        archive_dir: dir.path().join("archive"),
+        legacy_archive_dir: dir.path().join("archive"),
         env_dir: dir.path().join("env"),
         ..Config::default()
     };

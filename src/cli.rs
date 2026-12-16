@@ -90,7 +90,7 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
-    /// Archive contexts: kill their sessions and move their directories aside.
+    /// Archive contexts: kill their sessions and mark them archived. Their directories do not move.
     Archive {
         names: Vec<String>,
         /// Permanently delete all archived contexts.
@@ -249,9 +249,9 @@ fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
 }
 
 fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
-    let mut ctx = contexts::find_any(&deps.cfg, name)?;
-    if contexts::is_archived(&deps.cfg, &ctx) {
-        ctx = contexts::unarchive_context(&deps.cfg, &ctx)?;
+    let ctx = contexts::find_any(&deps.cfg, name)?;
+    if contexts::is_archived(&ctx) {
+        contexts::unarchive_context(&ctx)?;
         writeln!(io.out, "unarchived {}", ctx.name)?;
     }
     deps.mux.open(&ctx, None)?;
@@ -438,7 +438,7 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
 /// Archive one context, reporting problems as errors instead of proceeding.
 fn archive_one(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_context(&deps.cfg, name)?;
-    contexts::archive_context(&deps.cfg, &ctx)?;
+    contexts::archive_context(&ctx)?;
     if deps.mux.exists(&ctx) {
         deps.mux.kill(&ctx)?;
     }
@@ -453,8 +453,8 @@ fn cmd_prune(deps: &Deps, io: &mut Io) -> Result<()> {
 }
 
 fn cmd_unarchive(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
-    let archived = contexts::find_archived(&deps.cfg, name)?;
-    let ctx = contexts::unarchive_context(&deps.cfg, &archived)?;
+    let ctx = contexts::find_archived(&deps.cfg, name)?;
+    contexts::unarchive_context(&ctx)?;
     writeln!(io.out, "unarchived {}", ctx.name)?;
     Ok(())
 }
@@ -960,7 +960,7 @@ mod tests {
     #[test]
     fn add_rejects_an_archived_context() {
         let (_env, deps, _mux) = two_repos();
-        contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+        contexts::archive_context(&create(&deps, "feat")).unwrap();
 
         let run = invoke(&["add", "feat", "tool"], &deps);
 
@@ -1213,7 +1213,7 @@ mod tests {
     #[test]
     fn open_unarchives_an_archived_context() {
         let (_env, deps, mux) = registered();
-        contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+        contexts::archive_context(&create(&deps, "feat")).unwrap();
 
         let run = invoke(&["open", "feat"], &deps);
 
@@ -1453,7 +1453,8 @@ mod tests {
     #[test]
     fn rm_archived_deletes_the_archived_checkout() {
         let (_env, deps, _mux) = registered();
-        let archived = contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+        let archived = create(&deps, "feat");
+        contexts::archive_context(&archived).unwrap();
 
         let run = invoke(&["rm", "feat"], &deps);
 
@@ -1464,7 +1465,7 @@ mod tests {
     #[test]
     fn rm_archived_kills_a_lingering_session() {
         let (_env, deps, mux) = registered();
-        contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+        contexts::archive_context(&create(&deps, "feat")).unwrap();
         mux.state().running.push("feat".to_string());
 
         let run = invoke(&["rm", "feat"], &deps);
@@ -1478,7 +1479,7 @@ mod tests {
         let (_env, deps, _mux) = registered();
         let ctx = create(&deps, "feat");
         commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
-        contexts::archive_context(&deps.cfg, &ctx).unwrap();
+        contexts::archive_context(&ctx).unwrap();
 
         let run = invoke(&["rm", "feat"], &deps);
 
@@ -1498,7 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_moves_the_context_and_kills_its_session() {
+    fn archive_marks_the_context_and_kills_its_session() {
         let (_env, deps, mux) = registered();
         let ctx = create(&deps, "feat");
         mux.state().running.push("feat".to_string());
@@ -1508,13 +1509,11 @@ mod tests {
         assert_eq!(run.code, 0);
         assert!(run.out.contains("archived feat"));
         assert_eq!(mux.state().killed, ["feat"]);
-        assert!(!ctx.path.exists());
-        assert!(
-            contexts::find_archived(&deps.cfg, "feat")
-                .unwrap()
-                .path
-                .exists()
+        assert_eq!(
+            contexts::find_archived(&deps.cfg, "feat").unwrap().path,
+            ctx.path
         );
+        assert!(contexts::find_context(&deps.cfg, "feat").is_err());
     }
 
     #[test]
@@ -1541,7 +1540,7 @@ mod tests {
     #[test]
     fn list_archived_shows_archived_contexts_only() {
         let (_env, deps, _mux) = registered();
-        contexts::archive_context(&deps.cfg, &create(&deps, "cold")).unwrap();
+        contexts::archive_context(&create(&deps, "cold")).unwrap();
         create(&deps, "hot");
 
         let run = invoke(&["list", "--archived"], &deps);
@@ -1556,7 +1555,7 @@ mod tests {
     #[test]
     fn archive_empty_deletes_all_archived_contexts() {
         let (_env, deps, _mux) = registered();
-        contexts::archive_context(&deps.cfg, &create(&deps, "cold")).unwrap();
+        contexts::archive_context(&create(&deps, "cold")).unwrap();
         let kept = create(&deps, "hot");
 
         let run = invoke(&["archive", "--empty"], &deps);
@@ -1580,8 +1579,10 @@ mod tests {
     #[test]
     fn prune_deletes_archives_past_the_cutoff() {
         let (_env, deps, _mux) = registered();
-        let old = contexts::archive_context(&deps.cfg, &create(&deps, "old")).unwrap();
-        let fresh = contexts::archive_context(&deps.cfg, &create(&deps, "fresh")).unwrap();
+        let old = create(&deps, "old");
+        contexts::archive_context(&old).unwrap();
+        let fresh = create(&deps, "fresh");
+        contexts::archive_context(&fresh).unwrap();
         contexts::backdate_archived(&old, std::time::Duration::from_secs(31 * 24 * 60 * 60));
 
         let run = invoke(&["prune"], &deps);
@@ -1594,7 +1595,7 @@ mod tests {
     #[test]
     fn unarchive_restores_the_context_without_opening() {
         let (_env, deps, mux) = registered();
-        contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+        contexts::archive_context(&create(&deps, "feat")).unwrap();
 
         let run = invoke(&["unarchive", "feat"], &deps);
 
@@ -1663,7 +1664,7 @@ mod tests {
     #[test]
     fn rename_works_on_archived_contexts() {
         let (_env, deps, _mux) = registered();
-        contexts::archive_context(&deps.cfg, &create(&deps, "feat")).unwrap();
+        contexts::archive_context(&create(&deps, "feat")).unwrap();
 
         let run = invoke(&["rename", "feat", "better"], &deps);
 

@@ -109,16 +109,15 @@ fn archived_marker(ctx: &Context) -> PathBuf {
     meta_dir(&ctx.path).join("archived")
 }
 
-/// Record the context being archived; the marker's mtime is the timestamp.
-fn mark_archived(ctx: &Context) {
-    // The date is informational; not worth failing the archive over.
-    let _ = std::fs::File::create(archived_marker(ctx))
-        .and_then(|file| file.set_modified(SystemTime::now()));
-}
-
-/// When the context was archived, if known.
+/// When the context was archived, if it is.
 pub fn archived_at(ctx: &Context) -> Option<SystemTime> {
     mtime(&archived_marker(ctx))
+}
+
+/// A context is archived while its marker exists. Its directory stays
+/// where it is.
+pub fn is_archived(ctx: &Context) -> bool {
+    archived_marker(ctx).exists()
 }
 
 /// Move the context's archive date `ago` into the past.
@@ -170,22 +169,23 @@ fn load(path: &Path) -> Context {
     }
 }
 
-/// Contexts directly under `root`, sorted by `recency` (latest first),
-/// then by name.
-fn scan(root: &Path, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
+/// The live or the archived contexts directly under `root`, sorted by
+/// `recency` (latest first), then by name.
+fn scan(root: &Path, archived: bool, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
     let mut keyed: Vec<(Option<SystemTime>, Context)> = sorted_dirs(root)
         .into_iter()
         .filter(|dir| meta_dir(dir).is_dir() && !dir_name(dir).ends_with(DELETING_SUFFIX))
         .map(|dir| load(&dir))
+        .filter(|ctx| is_archived(ctx) == archived)
         .map(|ctx| (recency(&ctx), ctx))
         .collect();
     keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
     keyed.into_iter().map(|(_, ctx)| ctx).collect()
 }
 
-/// All contexts, most recently touched first.
+/// All live contexts, most recently touched first.
 pub fn list_contexts(cfg: &Config) -> Vec<Context> {
-    scan(&cfg.contexts_dir, last_touched)
+    scan(&cfg.contexts_dir, false, last_touched)
 }
 
 /// The name a context gets for a requested one: whitespace runs become a
@@ -504,13 +504,9 @@ pub fn add_checkouts(
     Ok(grown)
 }
 
-pub fn archive_path(cfg: &Config, name: &str) -> PathBuf {
-    cfg.archive_dir.join(name)
-}
-
 /// All archived contexts, most recently archived first.
 pub fn list_archived(cfg: &Config) -> Vec<Context> {
-    scan(&cfg.archive_dir, archived_at)
+    scan(&cfg.contexts_dir, true, archived_at)
 }
 
 /// Resolve an archived context by name.
@@ -526,64 +522,21 @@ pub fn find_any(cfg: &Config, name: &str) -> Result<Context> {
     find_named(all, name).ok_or_else(|| CtxError::Msg(format!("no context '{name}'")))
 }
 
-pub fn is_archived(cfg: &Config, ctx: &Context) -> bool {
-    ctx.path.starts_with(&cfg.archive_dir)
-}
-
-/// Move a directory, falling back to copy-and-delete across filesystems.
-fn move_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
-    match std::fs::rename(src, dest) {
-        Err(err) if err.kind() == std::io::ErrorKind::CrossesDevices => {
-            copy_tree(src, dest)?;
-            std::fs::remove_dir_all(src)
-        }
-        result => result,
+/// Archive a context. Its directory does not move.
+pub fn archive_context(ctx: &Context) -> Result<()> {
+    if is_archived(ctx) {
+        return msg(format!("'{}' is already archived", ctx.name));
     }
-}
-
-fn copy_tree(src: &Path, dest: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dest)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let target = dest.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_symlink() {
-            // Recreate symlinks (checkouts carry them, and a dangling or
-            // directory link would fail a dereferencing copy).
-            std::os::unix::fs::symlink(std::fs::read_link(entry.path())?, &target)?;
-        } else if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), &target)?;
-        }
-    }
+    // The marker's mtime is the archive date. Set it explicitly: a file
+    // system can stamp a new file slightly in the past.
+    std::fs::File::create(archived_marker(ctx))?.set_modified(SystemTime::now())?;
     Ok(())
 }
 
-/// Move a context into the archive.
-pub fn archive_context(cfg: &Config, ctx: &Context) -> Result<Context> {
-    check_name_free(cfg, &ctx.name, Some(&ctx.path))?;
-    let dest = archive_path(cfg, &ctx.name);
-    if dest.exists() {
-        return msg(format!("'{}' is already archived", ctx.name));
-    }
-    std::fs::create_dir_all(&cfg.archive_dir)?;
-    move_dir(&ctx.path, &dest)?;
-    let archived = load(&dest);
-    mark_archived(&archived);
-    Ok(archived)
-}
-
-/// Move an archived context back to the live contexts.
-pub fn unarchive_context(cfg: &Config, ctx: &Context) -> Result<Context> {
-    check_name_free(cfg, &ctx.name, Some(&ctx.path))?;
-    let dest = context_path(cfg, &ctx.name);
-    std::fs::create_dir_all(&cfg.contexts_dir)?;
-    move_dir(&ctx.path, &dest)?;
-    let restored = load(&dest);
-    // Only archived contexts carry a stamp.
-    let _ = std::fs::remove_file(archived_marker(&restored));
-    Ok(restored)
+/// Make an archived context live again. Its directory does not move.
+pub fn unarchive_context(ctx: &Context) -> Result<()> {
+    std::fs::remove_file(archived_marker(ctx))?;
+    Ok(())
 }
 
 /// Give a context, live or archived, a new name.
@@ -602,9 +555,7 @@ pub fn rename_context(cfg: &Config, ctx: &Context, name: &str) -> Result<Context
         return msg(format!("'{}' already exists", dest.display()));
     }
     std::fs::rename(&ctx.path, &dest)?;
-    // Agents key their per-directory state by the context's live path, also
-    // while the context is archived.
-    crate::builtins::directory_moved(&context_path(cfg, &ctx.name), &context_path(cfg, &name));
+    crate::builtins::directory_moved(&ctx.path, &dest);
     Ok(load(&dest))
 }
 
@@ -635,7 +586,8 @@ pub fn remove_context(ctx: &Context) -> Result<()> {
 
 /// Finish removals that a crash or kill interrupted mid-delete.
 pub fn sweep_deleting(cfg: &Config) {
-    for root in [&cfg.contexts_dir, &cfg.archive_dir] {
+    // XXX: Stop sweeping the old archive directory in 4.0.
+    for root in [&cfg.contexts_dir, &cfg.legacy_archive_dir] {
         for entry in sorted_dirs(root) {
             if dir_name(&entry).ends_with(DELETING_SUFFIX) && entry.is_dir() {
                 let _ = std::fs::remove_dir_all(&entry);
@@ -656,14 +608,13 @@ pub fn empty_archive(cfg: &Config) -> Result<()> {
         .try_for_each(|doomed| finish_removal(doomed))
 }
 
-/// Archived contexts at least `prune_after_days` old, as of `now`. Archives
-/// predating the stamp carry no date and count as old.
+/// Archived contexts at least `prune_after_days` old, as of `now`.
 pub fn prunable(cfg: &Config, now: SystemTime) -> Vec<Context> {
     let cutoff = std::time::Duration::from_secs(cfg.prune_after_days.saturating_mul(24 * 60 * 60));
     list_archived(cfg)
         .into_iter()
         .filter(|ctx| {
-            archived_at(ctx).is_none_or(|at| now.duration_since(at).unwrap_or_default() >= cutoff)
+            archived_at(ctx).is_some_and(|at| now.duration_since(at).unwrap_or_default() >= cutoff)
         })
         .collect()
 }
@@ -793,7 +744,8 @@ mod tests {
 
         assert_eq!(find_context(&env.cfg, "two-words").unwrap(), legacy);
         assert_eq!(find_any(&env.cfg, "two-words").unwrap(), legacy);
-        let archived = archive_context(&env.cfg, &legacy).unwrap();
+        let archived = legacy.clone();
+        archive_context(&archived).unwrap();
         assert_eq!(find_archived(&env.cfg, "two-words").unwrap(), archived);
     }
 
@@ -806,20 +758,6 @@ mod tests {
 
         assert_eq!(find_context(&env.cfg, "two words").unwrap(), legacy);
         assert_eq!(find_context(&env.cfg, "two-words").unwrap(), slugged);
-    }
-
-    #[test]
-    fn unarchive_rejects_a_name_slugging_to_a_live_one() {
-        let (env, _origin) = registered();
-        create(&env, "origin", "two-words");
-        let stale = archive_context(&env.cfg, &create(&env, "origin", "old")).unwrap();
-        let path = stale.path.with_file_name("two words");
-        std::fs::rename(&stale.path, &path).unwrap();
-        let cold = load(&path);
-
-        let err = unarchive_context(&env.cfg, &cold).expect_err("must reject");
-
-        assert!(err.to_string().contains("'two words' is already used"));
     }
 
     #[test]
@@ -1050,7 +988,7 @@ mod tests {
     fn random_name_avoids_live_and_archived_names() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "holy-tiger");
-        archive_context(&env.cfg, &ctx).unwrap();
+        archive_context(&ctx).unwrap();
 
         let name = random_name_from(&env.cfg, &["holy"], &["tiger", "otter"]).unwrap();
 
@@ -1420,16 +1358,15 @@ mod tests {
     }
 
     #[test]
-    fn archive_moves_the_directory_out_of_the_contexts() {
+    fn archive_keeps_the_directory_in_place() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
-        let archived = archive_context(&env.cfg, &ctx).unwrap();
+        archive_context(&ctx).unwrap();
 
-        assert_eq!(archived.path, env.cfg.archive_dir.join("feat"));
-        assert!(co(&archived).join("README.md").exists());
+        assert!(co(&ctx).join("README.md").exists());
         assert_eq!(list_contexts(&env.cfg), vec![]);
-        assert_eq!(list_archived(&env.cfg), vec![archived]);
+        assert_eq!(list_archived(&env.cfg), vec![ctx]);
     }
 
     #[test]
@@ -1439,7 +1376,8 @@ mod tests {
         assert_eq!(archived_at(&ctx), None);
 
         let before = SystemTime::now();
-        let archived = archive_context(&env.cfg, &ctx).unwrap();
+        let archived = ctx.clone();
+        archive_context(&archived).unwrap();
 
         assert!(archived_at(&archived).is_some_and(|at| at >= before));
     }
@@ -1447,21 +1385,21 @@ mod tests {
     #[test]
     fn list_archived_sorts_most_recently_archived_first() {
         let (env, _origin) = registered();
-        let older = archive_context(&env.cfg, &create(&env, "origin", "older")).unwrap();
-        let newer = archive_context(&env.cfg, &create(&env, "origin", "newer")).unwrap();
-        let unstamped = archive_context(&env.cfg, &create(&env, "origin", "a")).unwrap();
+        let older = create(&env, "origin", "older");
+        archive_context(&older).unwrap();
+        let newer = create(&env, "origin", "newer");
+        archive_context(&newer).unwrap();
         set_mtime(&archived_marker(&older), 1_000);
         set_mtime(&archived_marker(&newer), 2_000);
-        // Archives predating the stamp carry none and sort last, by name.
-        std::fs::remove_file(archived_marker(&unstamped)).unwrap();
 
-        assert_eq!(list_archived(&env.cfg), vec![newer, older, unstamped]);
+        assert_eq!(list_archived(&env.cfg), vec![newer, older]);
     }
 
     #[test]
     fn archive_keeps_the_context_name_reserved() {
         let (env, _origin) = registered();
-        let archived = archive_context(&env.cfg, &create(&env, "origin", "feat")).unwrap();
+        let archived = create(&env, "origin", "feat");
+        archive_context(&archived).unwrap();
 
         let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
 
@@ -1473,21 +1411,22 @@ mod tests {
     }
 
     #[test]
-    fn archive_refuses_to_move_onto_an_occupied_path() {
+    fn archive_refuses_an_archived_context() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
-        std::fs::create_dir_all(env.cfg.archive_dir.join("feat")).unwrap();
+        archive_context(&ctx).unwrap();
 
-        let err = archive_context(&env.cfg, &ctx).expect_err("must reject");
+        let err = archive_context(&ctx).expect_err("must reject");
 
         assert!(err.to_string().contains("already archived"));
-        assert_eq!(list_contexts(&env.cfg), vec![ctx]);
+        assert_eq!(list_archived(&env.cfg), vec![ctx]);
     }
 
     #[test]
     fn find_archived_resolves_by_name() {
         let (env, _origin) = registered();
-        let archived = archive_context(&env.cfg, &create(&env, "origin", "feat")).unwrap();
+        let archived = create(&env, "origin", "feat");
+        archive_context(&archived).unwrap();
 
         assert_eq!(find_archived(&env.cfg, "feat").unwrap(), archived);
     }
@@ -1495,7 +1434,8 @@ mod tests {
     #[test]
     fn find_any_resolves_live_and_archived_contexts() {
         let (env, _origin) = registered();
-        let archived = archive_context(&env.cfg, &create(&env, "origin", "cold")).unwrap();
+        let archived = create(&env, "origin", "cold");
+        archive_context(&archived).unwrap();
         let live = create(&env, "origin", "hot");
 
         assert_eq!(find_any(&env.cfg, "cold").unwrap(), archived);
@@ -1524,31 +1464,14 @@ mod tests {
     fn unarchive_restores_the_context() {
         let (env, _origin) = registered();
         let created = create(&env, "origin", "feat");
-        let archived = archive_context(&env.cfg, &created).unwrap();
+        let archived = created.clone();
+        archive_context(&archived).unwrap();
 
-        let restored = unarchive_context(&env.cfg, &archived).unwrap();
+        unarchive_context(&archived).unwrap();
 
-        assert_eq!(archived_at(&restored), None);
-
-        assert_eq!(restored, created);
+        assert_eq!(archived_at(&created), None);
         assert_eq!(list_contexts(&env.cfg), vec![created]);
         assert_eq!(list_archived(&env.cfg), vec![]);
-    }
-
-    #[test]
-    fn unarchive_rejects_a_name_taken_by_a_live_context() {
-        let (env, _origin) = registered();
-        let stale = archive_context(&env.cfg, &create(&env, "origin", "old")).unwrap();
-        let live = create(&env, "origin", "feat");
-        // Archives predating global uniqueness can still clash with a live name.
-        let clash = stale.path.with_file_name("feat");
-        std::fs::rename(&stale.path, &clash).unwrap();
-
-        let err = unarchive_context(&env.cfg, &load(&clash)).expect_err("must reject");
-
-        assert!(err.to_string().contains("is already used"));
-        assert!(live.path.exists());
-        assert!(clash.exists());
     }
 
     #[test]
@@ -1567,11 +1490,12 @@ mod tests {
     #[test]
     fn rename_keeps_an_archived_context_archived() {
         let (env, _origin) = registered();
-        let archived = archive_context(&env.cfg, &create(&env, "origin", "feat")).unwrap();
+        let archived = create(&env, "origin", "feat");
+        archive_context(&archived).unwrap();
 
         let renamed = rename_context(&env.cfg, &archived, "better").unwrap();
 
-        assert_eq!(renamed.path, env.cfg.archive_dir.join("better"));
+        assert_eq!(renamed.path, env.cfg.contexts_dir.join("better"));
         assert_eq!(list_archived(&env.cfg), vec![renamed]);
         assert_eq!(list_contexts(&env.cfg), vec![]);
     }
@@ -1581,7 +1505,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
         create(&env, "origin", "live");
-        archive_context(&env.cfg, &create(&env, "origin", "cold")).unwrap();
+        archive_context(&create(&env, "origin", "cold")).unwrap();
 
         let err = rename_context(&env.cfg, &ctx, "live").expect_err("must reject");
         assert!(err.to_string().contains("is already used"));
@@ -1643,7 +1567,8 @@ mod tests {
         let _config_dir =
             crate::testutil::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());
         let live = create(&env, "origin", "feat");
-        let archived = archive_context(&env.cfg, &live).unwrap();
+        let archived = live.clone();
+        archive_context(&archived).unwrap();
         let projects = claude_dir.join("projects");
         let old = projects.join(project_key(&resolved(&live.path)));
         std::fs::create_dir_all(&old).unwrap();
@@ -1666,33 +1591,6 @@ mod tests {
 
         assert!(err.to_string().contains("already exists"));
         assert!(ctx.path.exists());
-    }
-
-    #[test]
-    fn copy_tree_preserves_symlinks() {
-        // The cross-filesystem fallback must move symlinks as symlinks:
-        // dereferencing breaks relative links, and dangling ones error.
-        let env = test_env();
-        let src = env.root().join("src");
-        std::fs::create_dir_all(src.join("sub")).unwrap();
-        std::fs::write(src.join("sub").join("real.txt"), "x\n").unwrap();
-        std::os::unix::fs::symlink("sub/real.txt", src.join("file-link")).unwrap();
-        std::os::unix::fs::symlink("sub", src.join("dir-link")).unwrap();
-        std::os::unix::fs::symlink("nowhere", src.join("dangling")).unwrap();
-
-        let dest = env.root().join("dest");
-        copy_tree(&src, &dest).unwrap();
-
-        for (link, points_to) in [
-            ("file-link", "sub/real.txt"),
-            ("dir-link", "sub"),
-            ("dangling", "nowhere"),
-        ] {
-            assert_eq!(
-                std::fs::read_link(dest.join(link)).unwrap(),
-                PathBuf::from(points_to)
-            );
-        }
     }
 
     #[test]
@@ -1773,8 +1671,8 @@ mod tests {
     #[test]
     fn empty_archive_deletes_all_archived_contexts() {
         let (env, _origin) = registered();
-        archive_context(&env.cfg, &create(&env, "origin", "one")).unwrap();
-        archive_context(&env.cfg, &create(&env, "origin", "two")).unwrap();
+        archive_context(&create(&env, "origin", "one")).unwrap();
+        archive_context(&create(&env, "origin", "two")).unwrap();
         let kept = create(&env, "origin", "live");
 
         empty_archive(&env.cfg).unwrap();
@@ -1788,24 +1686,20 @@ mod tests {
         let (mut env, _origin) = registered();
         env.cfg.prune_after_days = 30;
         let day = std::time::Duration::from_secs(24 * 60 * 60);
-        let old = archive_context(&env.cfg, &create(&env, "origin", "old")).unwrap();
-        let fresh = archive_context(&env.cfg, &create(&env, "origin", "fresh")).unwrap();
-        let unstamped = archive_context(&env.cfg, &create(&env, "origin", "unstamped")).unwrap();
+        let old = create(&env, "origin", "old");
+        archive_context(&old).unwrap();
+        let fresh = create(&env, "origin", "fresh");
+        archive_context(&fresh).unwrap();
         let live = create(&env, "origin", "live");
         backdate_archived(&old, 31 * day);
         backdate_archived(&fresh, 29 * day);
-        std::fs::remove_file(archived_marker(&unstamped)).unwrap();
         let now = SystemTime::now();
 
-        assert_eq!(
-            prunable(&env.cfg, now),
-            vec![old.clone(), unstamped.clone()]
-        );
-        assert_eq!(prune_archive(&env.cfg, now).unwrap(), 2);
+        assert_eq!(prunable(&env.cfg, now), vec![old.clone()]);
+        assert_eq!(prune_archive(&env.cfg, now).unwrap(), 1);
 
         assert_eq!(list_archived(&env.cfg), vec![fresh]);
         assert_eq!(list_contexts(&env.cfg), vec![live]);
         assert!(!old.path.exists());
-        assert!(!unstamped.path.exists());
     }
 }

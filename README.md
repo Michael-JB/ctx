@@ -122,7 +122,6 @@ defaults.
 ```toml
 contexts_dir = "~/.local/share/ctx/contexts"  # where contexts live, one directory each
 repos_dir = "~/.local/share/ctx/repos"        # internal storage for registered repos
-archive_dir = "~/.local/share/ctx/archive"    # where archived contexts go
 branch_prefix = ""                            # work branch prefix, e.g. "jane/"
 multiplexer = "tmux"                          # or "zellij" (requires zellij >= 0.44)
 nerd_font = true                              # false swaps builtin glyphs for plain unicode

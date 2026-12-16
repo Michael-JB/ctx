@@ -1,6 +1,8 @@
 //! Moves contexts from the old layout, where a context was a clone at
 //! `<root>/<repo>/<name>`, to the current layout, where a context is a
-//! directory at `<root>/<name>` that contains its clones.
+//! directory at `<root>/<name>` that contains its clones. Then moves
+//! archived contexts from the old archive directory into the contexts
+//! directory, where archived contexts now stay.
 //!
 //! XXX: Remove in 4.0.
 
@@ -72,9 +74,48 @@ fn legacy(root: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
 
 /// Whether old-layout contexts or an interrupted migration remain.
 pub fn pending(cfg: &Config) -> bool {
-    [&cfg.contexts_dir, &cfg.archive_dir]
+    [&cfg.contexts_dir, &cfg.legacy_archive_dir]
         .into_iter()
         .any(|root| !legacy(root).is_empty() || root.join(STAGE_DIR).is_dir())
+        || !archived_elsewhere(cfg).is_empty()
+}
+
+/// The contexts still in the old archive directory.
+fn archived_elsewhere(cfg: &Config) -> Vec<PathBuf> {
+    dirs(&cfg.legacy_archive_dir)
+        .into_iter()
+        .filter(|dir| contexts::meta_dir(dir).is_dir())
+        .filter(|dir| !name(dir).ends_with(contexts::DELETING_SUFFIX))
+        .collect()
+}
+
+/// Move every context in the old archive directory into the contexts
+/// directory, marked as archived.
+fn move_archived(cfg: &Config, outcome: &mut Outcome) -> Result<()> {
+    for archived in archived_elsewhere(cfg) {
+        let context = name(&archived);
+        let dest = cfg.contexts_dir.join(&context);
+        if dest.exists() {
+            outcome.failed.push(format!(
+                "{context}: not migrated because '{}' exists; rename the directory '{}', then run `ctx migrate` again",
+                dest.display(),
+                archived.display()
+            ));
+            continue;
+        }
+        std::fs::create_dir_all(&cfg.contexts_dir)?;
+        std::fs::rename(&archived, &dest)?;
+        // The marker's mtime is the archive date; keep one that exists.
+        let marker = contexts::meta_dir(&dest).join("archived");
+        if !marker.exists() {
+            std::fs::File::create(marker)?;
+        }
+        if !outcome.migrated.contains(&context) {
+            outcome.migrated.push(context);
+        }
+    }
+    let _ = std::fs::remove_dir(&cfg.legacy_archive_dir);
+    Ok(())
 }
 
 /// Convert the clone at `from` into a context under `stage`.
@@ -160,9 +201,10 @@ fn migrate_root(cfg: &Config, root: &Path, outcome: &mut Outcome) -> Result<()> 
 /// Migrate every context, live and archived, to the current layout.
 pub fn migrate(cfg: &Config) -> Result<Outcome> {
     let mut outcome = Outcome::default();
-    for root in [&cfg.contexts_dir, &cfg.archive_dir] {
+    for root in [&cfg.contexts_dir, &cfg.legacy_archive_dir] {
         migrate_root(cfg, root, &mut outcome)?;
     }
+    move_archived(cfg, &mut outcome)?;
     Ok(outcome)
 }
 
@@ -267,14 +309,49 @@ mod tests {
     }
 
     #[test]
+    fn a_context_in_the_old_archive_directory_moves_in_archived() {
+        let env = registered();
+        // Archived by a version that had the directory layout already.
+        let old = env.cfg.legacy_archive_dir.join("cold");
+        std::fs::create_dir_all(contexts::meta_dir(&old)).unwrap();
+        std::fs::write(old.join("notes.txt"), "x").unwrap();
+        assert!(pending(&env.cfg));
+
+        let outcome = migrate(&env.cfg).unwrap();
+
+        assert_eq!(outcome.migrated, ["cold"]);
+        let ctx = contexts::find_archived(&env.cfg, "cold").unwrap();
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("cold"));
+        assert!(ctx.path.join("notes.txt").exists());
+        assert!(!pending(&env.cfg));
+    }
+
+    #[test]
+    fn an_archived_context_whose_directory_is_taken_stays() {
+        let env = registered();
+        let old = env.cfg.legacy_archive_dir.join("cold");
+        std::fs::create_dir_all(contexts::meta_dir(&old)).unwrap();
+        std::fs::create_dir_all(env.cfg.contexts_dir.join("cold")).unwrap();
+
+        let outcome = migrate(&env.cfg).unwrap();
+
+        assert_eq!(outcome.failed.len(), 1, "{:?}", outcome.failed);
+        assert!(old.exists());
+        assert!(pending(&env.cfg));
+    }
+
+    #[test]
     fn archived_contexts_migrate_and_stay_archived() {
         let env = registered();
-        let old = legacy_context(&env, &env.cfg.archive_dir, "cold");
+        let old = legacy_context(&env, &env.cfg.legacy_archive_dir, "cold");
         std::fs::write(old.join(".git").join("ctx-archived"), "").unwrap();
 
         migrate(&env.cfg).unwrap();
 
         let ctx = contexts::find_archived(&env.cfg, "cold").unwrap();
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("cold"));
+        assert!(!env.cfg.legacy_archive_dir.exists());
+        assert!(!pending(&env.cfg));
         assert_eq!(ctx.checkouts[0].repo, "origin");
         assert!(contexts::archived_at(&ctx).is_some());
         assert!(contexts::list_contexts(&env.cfg).is_empty());
