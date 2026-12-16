@@ -289,7 +289,8 @@ mod tests {
         let env = test_env();
         let origin = origin_repo(env.root());
         add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        let ctx = crate::lifecycle::create_context(&env.cfg, "origin", "feat", None).unwrap();
+        let ctx =
+            crate::lifecycle::fixtures::create_context(&env.cfg, "origin", "feat", None).unwrap();
         (env, ctx)
     }
 
@@ -419,9 +420,13 @@ mod tests {
     #[test]
     fn checkout_scoped_columns_say_nothing_without_a_checkout() {
         let env = test_env();
-        let ctx =
-            crate::lifecycle::create(&env.cfg, &[], "pad", &crate::lifecycle::Refreshes::new())
-                .unwrap();
+        let ctx = crate::lifecycle::fixtures::create(
+            &env.cfg,
+            &[],
+            "pad",
+            &crate::lifecycle::Refreshes::new(),
+        )
+        .unwrap();
         std::fs::write(agent_status_file(&ctx.path), "idle\n").unwrap();
         let mut cfg = env.cfg.clone();
         cfg.status = vec![

@@ -748,7 +748,7 @@ mod tests {
     }
 
     fn create(deps: &Deps, name: &str) -> Context {
-        lifecycle::create_context(&deps.cfg, "origin", name, None).unwrap()
+        lifecycle::fixtures::create_context(&deps.cfg, "origin", name, None).unwrap()
     }
 
     #[test]

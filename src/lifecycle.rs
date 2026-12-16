@@ -340,43 +340,51 @@ impl<'a> Lifecycle<'a> {
     }
 }
 
-/// Test shorthand for `Lifecycle::create` where the session does not matter.
+/// Contexts for tests where the session does not matter.
 #[cfg(test)]
-pub fn create(
-    cfg: &Config,
-    specs: &[RepoSpec],
-    name: &str,
-    refreshes: &Refreshes,
-) -> Result<Context> {
-    let mux = crate::multiplexers::fake::FakeMux::default();
-    Lifecycle::new(cfg, &mux).create(specs, name, refreshes)
-}
+pub mod fixtures {
+    use super::*;
 
-/// Test shorthand for `Lifecycle::add_repos` where the session does not
-/// matter.
-#[cfg(test)]
-pub fn add_repos(
-    cfg: &Config,
-    ctx: &Context,
-    specs: &[RepoSpec],
-    refreshes: &Refreshes,
-) -> Result<Context> {
-    let mux = crate::multiplexers::fake::FakeMux::default();
-    Lifecycle::new(cfg, &mux).add_repos(ctx, specs, refreshes)
-}
+    /// `Lifecycle::create`.
+    pub fn create(
+        cfg: &Config,
+        specs: &[RepoSpec],
+        name: &str,
+        refreshes: &Refreshes,
+    ) -> Result<Context> {
+        let mux = crate::multiplexers::fake::FakeMux::default();
+        Lifecycle::new(cfg, &mux).create(specs, name, refreshes)
+    }
 
-/// Test shorthand: a context with one repo.
-#[cfg(test)]
-pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) -> Result<Context> {
-    let spec = RepoSpec {
-        repo: repo.to_string(),
-        base: base.map(str::to_string),
-    };
-    create(cfg, &[spec], name, &Refreshes::new())
+    /// `Lifecycle::add_repos`.
+    pub fn add_repos(
+        cfg: &Config,
+        ctx: &Context,
+        specs: &[RepoSpec],
+        refreshes: &Refreshes,
+    ) -> Result<Context> {
+        let mux = crate::multiplexers::fake::FakeMux::default();
+        Lifecycle::new(cfg, &mux).add_repos(ctx, specs, refreshes)
+    }
+
+    /// A context with one repo.
+    pub fn create_context(
+        cfg: &Config,
+        repo: &str,
+        name: &str,
+        base: Option<&str>,
+    ) -> Result<Context> {
+        let spec = RepoSpec {
+            repo: repo.to_string(),
+            base: base.map(str::to_string),
+        };
+        create(cfg, &[spec], name, &Refreshes::new())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::*;
     use super::*;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::contexts::*;
@@ -544,7 +552,7 @@ mod tests {
     #[test]
     fn a_renamed_context_without_repos_gets_the_branch_of_its_first_name() {
         let (env, _origin) = registered();
-        let empty = super::create(&env.cfg, &[], "feat", &Refreshes::new()).unwrap();
+        let empty = super::fixtures::create(&env.cfg, &[], "feat", &Refreshes::new()).unwrap();
         let renamed = rename_context(&env.cfg, &empty, "better").unwrap();
         let spec = RepoSpec {
             repo: "origin".to_string(),
@@ -649,7 +657,8 @@ mod tests {
         let refreshes = Refreshes::from([("origin".to_string(), refresh)]);
 
         let ctx =
-            super::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes).unwrap();
+            super::fixtures::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes)
+                .unwrap();
 
         assert!(!co(&ctx).join("new.txt").exists());
     }
@@ -661,8 +670,9 @@ mod tests {
         refresh.finish(msg("boom"));
         let refreshes = Refreshes::from([("origin".to_string(), refresh)]);
 
-        let err = super::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes)
-            .expect_err("a failed refresh must fail the create");
+        let err =
+            super::fixtures::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes)
+                .expect_err("a failed refresh must fail the create");
 
         assert_eq!(err.to_string(), "boom");
         assert!(!env.cfg.contexts_dir.join("feat").exists());
@@ -727,7 +737,7 @@ mod tests {
     fn create_without_a_repo_makes_a_directory_holding_no_checkout() {
         let env = test_env();
 
-        let ctx = super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+        let ctx = super::fixtures::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
 
         assert_eq!(ctx.path, env.cfg.contexts_dir.join("pad"));
         assert!(ctx.checkouts.is_empty());
@@ -739,10 +749,11 @@ mod tests {
         let (env, _origin) = registered();
         create(&env, "origin", "feat");
 
-        let err = super::create(&env.cfg, &[], "feat", &Refreshes::new()).expect_err("must reject");
+        let err = super::fixtures::create(&env.cfg, &[], "feat", &Refreshes::new())
+            .expect_err("must reject");
         assert!(err.to_string().contains("is already used"));
 
-        super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+        super::fixtures::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
         let err = create_context(&env.cfg, "origin", "pad", None).expect_err("must reject");
         assert!(err.to_string().contains("is already used"));
     }
@@ -751,7 +762,7 @@ mod tests {
     fn create_checks_out_every_repo_on_the_context_s_branch() {
         let env = two_repos();
 
-        let ctx = super::create(
+        let ctx = super::fixtures::create(
             &env.cfg,
             &specs(&["tool", "origin"]),
             "feat",
@@ -771,7 +782,7 @@ mod tests {
     fn create_bases_each_repo_on_its_own_branch() {
         let env = two_repos();
 
-        let ctx = super::create(
+        let ctx = super::fixtures::create(
             &env.cfg,
             &specs(&["origin", "tool@release"]),
             "feat",
@@ -787,7 +798,7 @@ mod tests {
     fn create_with_one_failing_repo_leaves_nothing_behind() {
         let env = two_repos();
 
-        let err = super::create(
+        let err = super::fixtures::create(
             &env.cfg,
             &specs(&["origin", "tool@nope"]),
             "feat",
@@ -816,7 +827,7 @@ mod tests {
     #[test]
     fn add_gives_a_context_without_a_repo_its_first() {
         let env = two_repos();
-        let ctx = super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+        let ctx = super::fixtures::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
 
         let grown = add_repos(&env.cfg, &ctx, &specs(&["tool"]), &Refreshes::new()).unwrap();
 
@@ -862,7 +873,7 @@ mod tests {
         let env = two_repos();
 
         for spec in ["origin@", "@release", ""] {
-            let err = super::create(&env.cfg, &specs(&[spec]), "feat", &Refreshes::new())
+            let err = super::fixtures::create(&env.cfg, &specs(&[spec]), "feat", &Refreshes::new())
                 .expect_err("must reject");
             assert!(err.to_string().contains("neither part empty"), "{spec}");
         }
@@ -873,7 +884,7 @@ mod tests {
     fn create_rejects_a_repo_given_twice() {
         let env = two_repos();
 
-        let err = super::create(
+        let err = super::fixtures::create(
             &env.cfg,
             &specs(&["origin", "origin@release"]),
             "feat",
@@ -892,7 +903,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "keep").unwrap();
 
-        let err = super::create(&env.cfg, &[], "pad", &Refreshes::new()).expect_err("must reject");
+        let err = super::fixtures::create(&env.cfg, &[], "pad", &Refreshes::new())
+            .expect_err("must reject");
 
         assert!(err.to_string().contains("already exists"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
@@ -907,7 +919,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
 
-        let err = super::create(&env.cfg, &[], "pad", &Refreshes::new()).expect_err("must reject");
+        let err = super::fixtures::create(&env.cfg, &[], "pad", &Refreshes::new())
+            .expect_err("must reject");
 
         assert!(err.to_string().contains("already exists"));
         assert!(path.is_symlink());

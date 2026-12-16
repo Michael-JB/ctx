@@ -537,7 +537,7 @@ mod tests {
     }
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
-        crate::lifecycle::create_context(&env.cfg, repo, name, None).unwrap()
+        crate::lifecycle::fixtures::create_context(&env.cfg, repo, name, None).unwrap()
     }
 
     /// The context's only checkout.
