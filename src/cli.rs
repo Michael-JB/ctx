@@ -214,12 +214,14 @@ fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Every context's status cells, fetched concurrently.
-fn all_status_cells(cfg: &Config, ctxs: &[contexts::Context]) -> Vec<Vec<String>> {
+type ListRow<'a> = (&'a contexts::Context, Option<&'a contexts::Checkout>);
+
+/// Every row's status cells, fetched concurrently.
+fn all_status_cells(cfg: &Config, rows: &[ListRow]) -> Vec<Vec<String>> {
     std::thread::scope(|scope| {
-        let handles: Vec<_> = ctxs
+        let handles: Vec<_> = rows
             .iter()
-            .map(|ctx| scope.spawn(move || status::status_cells(cfg, ctx, ctx.checkouts.first())))
+            .map(|(ctx, checkout)| scope.spawn(move || status::status_cells(cfg, ctx, *checkout)))
             .collect();
         handles
             .into_iter()
@@ -259,20 +261,27 @@ fn cmd_list(deps: &Deps, io: &mut Io, archived: bool) -> Result<()> {
     ];
     header.extend(deps.cfg.status.iter().map(|s| s.name.to_uppercase()));
     let mut rows = vec![header];
-    for (ctx, cells) in all_contexts
+    // One line per checkout. Every line repeats the context's values so the
+    // output can be grepped.
+    let list_rows: Vec<ListRow> = all_contexts
         .iter()
-        .zip(all_status_cells(&deps.cfg, &all_contexts))
+        .flat_map(|ctx| ctx.rows().into_iter().map(move |checkout| (ctx, checkout)))
+        .collect();
+    for ((ctx, checkout), cells) in list_rows
+        .iter()
+        .zip(all_status_cells(&deps.cfg, &list_rows))
     {
         let mut row = vec![
             ctx.name.clone(),
-            ctx.repos(),
+            checkout
+                .map(|checkout| checkout.repo.clone())
+                .unwrap_or_default(),
             if archived {
                 contexts::archived_at(ctx)
                     .map(|at| dates::relative_time(at, SystemTime::now()))
                     .unwrap_or_default()
             } else {
-                ctx.checkouts
-                    .first()
+                checkout
                     .map(|checkout| crate::checkout::current_branch(&checkout.path))
                     .unwrap_or_default()
             },
@@ -1127,6 +1136,41 @@ mod tests {
         let row: Vec<&str> = lines[1].split_whitespace().collect();
         assert_eq!(header, ["NAME", "REPO", "BRANCH", "STATUS", "CLAUDE"]);
         assert_eq!(row, ["feat", "origin", "feat", "working"]);
+    }
+
+    #[test]
+    fn list_gives_each_checkout_a_line() {
+        let (env, deps, _mux) = registered();
+        let tool = env.make_origin("tool", false);
+        repos::add_repo(&deps.cfg, &tool.to_string_lossy(), None).unwrap();
+        let ctx = create(&deps, "feat");
+        crate::checkout::clone(
+            &deps.cfg,
+            "tool",
+            &ctx.path.join("tool"),
+            "feat",
+            None,
+            None,
+        )
+        .unwrap();
+        invoke(&["scratch", "pad"], &deps);
+
+        let run = invoke(&["list"], &deps);
+
+        let lines: Vec<Vec<&str>> = run
+            .out
+            .lines()
+            .skip(1)
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                vec!["pad"],
+                vec!["feat", "origin", "feat"],
+                vec!["feat", "tool", "feat"]
+            ]
+        );
     }
 
     #[test]
