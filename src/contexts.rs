@@ -1,9 +1,12 @@
+//! Contexts on disk: finding them, and the state each keeps in its own
+//! directory (name, last use, archived). Nothing here touches a session
+//! or clones a repo.
+
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::config::Config;
 use crate::errors::{CtxError, Result, msg};
-use crate::proc::new_command;
 
 // ctx stores a context's state here.
 pub(crate) const META_DIR: &str = ".ctx";
@@ -311,12 +314,7 @@ fn check_name(name: &str, branch: &str) -> Result<()> {
             "context name '{name}' must not end with '{DELETING_SUFFIX}'"
         ));
     }
-    // cwd="/": the process's own cwd may have been deleted under it.
-    let check = new_command("git")
-        .args(["check-ref-format", &format!("refs/heads/{branch}")])
-        .current_dir("/")
-        .output();
-    if !check.map(|output| output.status.success()).unwrap_or(false) {
+    if !crate::git::is_branch_name(branch) {
         return msg(format!(
             "context name '{name}' does not make a valid branch name ('{branch}')"
         ));
