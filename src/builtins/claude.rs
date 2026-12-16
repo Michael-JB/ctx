@@ -112,20 +112,11 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::builtins::fake::place;
 
     const LAUNCH: &str = "ctx builtin claude trust; \
         CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 CLAUDE_ENV_FILE=/w/feat/.ctx/env.sh \
         exec claude";
-
-    /// A context directory with one checkout per repo.
-    fn place(repos: &[&str]) -> Place {
-        let dir = PathBuf::from("/w/feat");
-        Place {
-            checkouts: repos.iter().map(|repo| dir.join(repo)).collect(),
-            env_file: dir.join(".ctx/env.sh"),
-            dir,
-        }
-    }
 
     fn values(pairs: &[(&str, &str)]) -> HashMap<String, String> {
         pairs

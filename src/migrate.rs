@@ -245,15 +245,7 @@ mod tests {
     use super::*;
     use crate::builtins::fake::Told;
     use crate::config::fixtures::{TestEnv, test_env};
-    use crate::git::fixtures::origin_repo;
-    use crate::repos;
-
-    fn registered() -> TestEnv {
-        let env = test_env();
-        let origin = origin_repo(env.root());
-        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        env
-    }
+    use crate::repos::fixtures::registered;
 
     /// A context in the old layout: the clone itself.
     fn legacy_context(env: &TestEnv, root: &Path, name: &str) -> PathBuf {
@@ -269,7 +261,7 @@ mod tests {
 
     #[test]
     fn nothing_is_pending_in_a_fresh_install() {
-        let env = registered();
+        let env = registered().0;
         crate::lifecycle::fixtures::create_context(&env.cfg, "origin", "feat", None).unwrap();
 
         assert!(!pending(&env.cfg));
@@ -278,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_clone_becomes_a_context_holding_it() {
-        let env = registered();
+        let env = registered().0;
         let old = legacy_context(&env, &env.cfg.contexts_dir, "feat");
         assert!(pending(&env.cfg));
 
@@ -297,7 +289,7 @@ mod tests {
 
     #[test]
     fn a_context_keeps_when_it_was_last_touched() {
-        let env = registered();
+        let env = registered().0;
         let old = legacy_context(&env, &env.cfg.contexts_dir, "feat");
         let then = SystemTime::now() - Duration::from_secs(3 * 86_400);
         std::fs::File::open(old.join(".git").join("ctx-touched"))
@@ -313,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_context_named_like_its_repo_migrates() {
-        let env = registered();
+        let env = registered().0;
         legacy_context(&env, &env.cfg.contexts_dir, "origin");
         legacy_context(&env, &env.cfg.contexts_dir, "feat");
 
@@ -341,7 +333,7 @@ mod tests {
 
     #[test]
     fn an_archived_context_renamed_after_a_clash_takes_the_new_name() {
-        let env = registered();
+        let env = registered().0;
         legacy_context(&env, &env.cfg.contexts_dir, "feat");
         let old = legacy_context(&env, &env.cfg.legacy_archive_dir, "feat");
         std::fs::write(old.join(".git").join("ctx-archived"), "").unwrap();
@@ -364,7 +356,7 @@ mod tests {
 
     #[test]
     fn two_directories_with_one_slug_do_not_get_the_same_name() {
-        let env = registered();
+        let env = registered().0;
         for dir in ["two words", "two-words"] {
             std::fs::create_dir_all(contexts::meta_dir(&env.cfg.contexts_dir.join(dir))).unwrap();
         }
@@ -378,7 +370,7 @@ mod tests {
 
     #[test]
     fn a_context_without_a_stored_name_gets_its_directory_name() {
-        let env = registered();
+        let env = registered().0;
         let dir = env.cfg.contexts_dir.join("feat");
         std::fs::create_dir_all(contexts::meta_dir(&dir)).unwrap();
         assert!(contexts::find_context(&env.cfg, "feat").is_err());
@@ -393,7 +385,7 @@ mod tests {
 
     #[test]
     fn a_context_in_the_old_archive_directory_moves_in_archived() {
-        let env = registered();
+        let env = registered().0;
         // Archived by a version that had the directory layout already.
         let old = env.cfg.legacy_archive_dir.join("cold");
         std::fs::create_dir_all(contexts::meta_dir(&old)).unwrap();
@@ -411,7 +403,7 @@ mod tests {
 
     #[test]
     fn an_archived_context_whose_directory_is_taken_stays() {
-        let env = registered();
+        let env = registered().0;
         let old = env.cfg.legacy_archive_dir.join("cold");
         std::fs::create_dir_all(contexts::meta_dir(&old)).unwrap();
         std::fs::create_dir_all(env.cfg.contexts_dir.join("cold")).unwrap();
@@ -425,7 +417,7 @@ mod tests {
 
     #[test]
     fn archived_contexts_migrate_and_stay_archived() {
-        let env = registered();
+        let env = registered().0;
         let old = legacy_context(&env, &env.cfg.legacy_archive_dir, "cold");
         std::fs::write(old.join(".git").join("ctx-archived"), "").unwrap();
 
@@ -442,7 +434,7 @@ mod tests {
 
     #[test]
     fn files_beside_a_repo_s_contexts_are_kept_aside() {
-        let env = registered();
+        let env = registered().0;
         legacy_context(&env, &env.cfg.contexts_dir, "feat");
         std::fs::write(env.cfg.contexts_dir.join("origin").join(".envrc"), "x").unwrap();
 
@@ -456,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_context_being_deleted_is_not_taken_for_the_earlier_layout() {
-        let env = registered();
+        let env = registered().0;
         let doomed = env.cfg.contexts_dir.join("feat.deleting");
         std::fs::create_dir_all(doomed.join("origin").join(".git")).unwrap();
 
@@ -467,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_context_whose_name_is_taken_stays_to_be_renamed() {
-        let env = registered();
+        let env = registered().0;
         legacy_context(&env, &env.cfg.contexts_dir, "feat");
         let twin = env.cfg.contexts_dir.join("tool").join("feat");
         std::fs::create_dir_all(twin.join(".git")).unwrap();
@@ -483,7 +475,7 @@ mod tests {
 
     #[test]
     fn a_migration_cut_short_is_finished() {
-        let env = registered();
+        let env = registered().0;
         let staged = env.cfg.contexts_dir.join(STAGE_DIR).join("feat");
         std::fs::create_dir_all(contexts::meta_dir(&staged)).unwrap();
         assert!(pending(&env.cfg));
@@ -497,7 +489,7 @@ mod tests {
 
     #[test]
     fn builtins_are_told_that_the_directory_moved() {
-        let env = registered();
+        let env = registered().0;
         let old = legacy_context(&env, &env.cfg.contexts_dir, "feat");
         crate::builtins::fake::told();
 

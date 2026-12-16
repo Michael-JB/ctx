@@ -219,18 +219,9 @@ mod tests {
 
     use super::*;
     use crate::config::fixtures::test_env;
+    use crate::multiplexer::fixtures::session;
     use crate::proc::fake_cli;
     use crate::proc::push_env;
-
-    fn session(key: &str, layout: Panes) -> Session {
-        Session {
-            key: key.to_string(),
-            cwd: PathBuf::from("/w").join(key),
-            env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
-            panes: layout,
-            scratch: tempfile::tempdir().unwrap().keep(),
-        }
-    }
 
     /// A tmux stub that logs every invocation (unit-separated args, one call
     /// per line) and answers -P queries with a fresh pane id.

@@ -288,23 +288,13 @@ impl Multiplexer for ZellijMultiplexer {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
 
     use super::*;
     use crate::config::fixtures::test_env;
+    use crate::multiplexer::fixtures::session;
     use crate::multiplexer::{Pane, Split};
     use crate::proc::fake_cli;
     use crate::proc::push_env;
-
-    fn session(key: &str, layout: Panes) -> Session {
-        Session {
-            key: key.to_string(),
-            cwd: PathBuf::from("/w").join(key),
-            env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
-            panes: layout,
-            scratch: tempfile::tempdir().unwrap().keep(),
-        }
-    }
 
     fn pane(command: &str) -> Panes {
         Panes::Pane(Pane {

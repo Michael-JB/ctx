@@ -394,25 +394,10 @@ mod tests {
         commit_file, commit_lfs_file, git, lfs_available, make_origin, origin_repo,
     };
     use crate::multiplexers::fake::{Call, FakeMux};
-
-    fn registered() -> (TestEnv, PathBuf) {
-        let env = test_env();
-        let origin = origin_repo(env.root());
-        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        (env, origin)
-    }
+    use crate::repos::fixtures::{registered, two_repos};
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
         create_context(&env.cfg, repo, name, None).unwrap()
-    }
-
-    fn two_repos() -> TestEnv {
-        let (env, _origin) = registered();
-        let tool = make_origin(env.root(), "tool", false);
-        git(&["branch", "release"], &tool);
-        commit_file(&tool, "on-main.txt", "x\n");
-        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
-        env
     }
 
     fn specs(raw: &[&str]) -> Vec<RepoSpec> {

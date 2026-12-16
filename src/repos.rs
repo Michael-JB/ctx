@@ -326,6 +326,34 @@ pub fn default_branch(cfg: &Config, name: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+pub mod fixtures {
+    use std::path::PathBuf;
+
+    use crate::config::fixtures::{TestEnv, test_env};
+    use crate::git::fixtures::{commit_file, git, make_origin, origin_repo};
+
+    /// A test config with the repo `origin` registered, and the path of
+    /// the repository it was registered from.
+    pub fn registered() -> (TestEnv, PathBuf) {
+        let env = test_env();
+        let origin = origin_repo(env.root());
+        super::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        (env, origin)
+    }
+
+    /// `registered`, plus the repo `tool`, which has a `release` branch
+    /// one commit behind `main`.
+    pub fn two_repos() -> TestEnv {
+        let (env, _origin) = registered();
+        let tool = make_origin(env.root(), "tool", false);
+        git(&["branch", "release"], &tool);
+        commit_file(&tool, "on-main.txt", "x\n");
+        super::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        env
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::fixtures::test_env;

@@ -67,3 +67,21 @@ pub trait Multiplexer: Send + Sync {
     /// End the session with this key.
     fn kill(&self, key: &str) -> Result<(), MultiplexerError>;
 }
+
+#[cfg(test)]
+pub mod fixtures {
+    use std::path::PathBuf;
+
+    use super::{Panes, Session};
+
+    /// A session for the context directory `/w/<key>`.
+    pub fn session(key: &str, panes: Panes) -> Session {
+        Session {
+            key: key.to_string(),
+            cwd: PathBuf::from("/w").join(key),
+            env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
+            panes,
+            scratch: tempfile::tempdir().unwrap().keep(),
+        }
+    }
+}

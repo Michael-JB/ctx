@@ -57,3 +57,13 @@ impl Builtin for Echo {
         });
     }
 }
+
+/// The context directory `/w/feat` with one checkout per repo.
+pub fn place(repos: &[&str]) -> Place {
+    let dir = PathBuf::from("/w/feat");
+    Place {
+        checkouts: repos.iter().map(|repo| dir.join(repo)).collect(),
+        env_file: dir.join(".ctx/env.sh"),
+        dir,
+    }
+}

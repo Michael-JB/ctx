@@ -350,7 +350,7 @@ fn parse_status(data: &Value) -> Result<Vec<StatusColumn>, ConfigError> {
 pub mod fixtures {
     use std::path::Path;
 
-    use super::Config;
+    use super::{Config, StatusBuiltin, StatusColumn, StatusSource};
 
     /// A config whose directories are in a new temporary directory.
     pub struct TestEnv {
@@ -376,10 +376,30 @@ pub mod fixtures {
         };
         TestEnv { cfg, dir }
     }
+
+    /// A status column filled by a command or by a builtin.
+    pub fn column(
+        name: &str,
+        command: Option<&str>,
+        builtin: Option<&str>,
+        interval: Option<f64>,
+    ) -> StatusColumn {
+        let source = match (command, builtin) {
+            (Some(command), None) => StatusSource::Command(command.to_string()),
+            (None, Some(builtin)) => StatusSource::Builtin(StatusBuiltin::parse(builtin).unwrap()),
+            _ => panic!("a column has a command or a builtin"),
+        };
+        StatusColumn {
+            name: name.to_string(),
+            source,
+            interval,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::fixtures::column;
     use super::*;
     use crate::layout::Pane;
 
@@ -396,24 +416,6 @@ mod tests {
 
     fn err(text: &str) -> String {
         load(text).expect_err("config must be rejected").to_string()
-    }
-
-    fn column(
-        name: &str,
-        command: Option<&str>,
-        builtin: Option<&str>,
-        interval: Option<f64>,
-    ) -> StatusColumn {
-        let source = match (command, builtin) {
-            (Some(command), None) => StatusSource::Command(command.to_string()),
-            (None, Some(builtin)) => StatusSource::Builtin(StatusBuiltin::parse(builtin).unwrap()),
-            _ => panic!("a column has a command or a builtin"),
-        };
-        StatusColumn {
-            name: name.to_string(),
-            source,
-            interval,
-        }
     }
 
     #[test]
