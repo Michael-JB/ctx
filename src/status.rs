@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use crate::config::{Config, StatusColumn};
 use crate::contexts::{self, Checkout, Context};
 use crate::errors::{Result, msg};
-use crate::git::new_command;
+use crate::git::{carry_env, new_command};
 
 const TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -349,14 +349,6 @@ pub fn column_status(
         "github" => github_status(target),
         other => unreachable!("unknown status builtin '{other}' survived config parsing"),
     }
-}
-
-// Scoped provider threads carry the calling test's env stubs along.
-#[cfg(test)]
-use crate::testutil::propagate_env as carry_env;
-#[cfg(not(test))]
-fn carry_env<R, F: FnOnce() -> R + Send>(f: F) -> F {
-    f
 }
 
 /// Compact git state: `*` for uncommitted changes, `↑n` for unpushed commits.

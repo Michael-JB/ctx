@@ -51,6 +51,15 @@ pub(crate) fn new_command(program: &str) -> Command {
     cmd
 }
 
+/// Wraps a closure that will run on another thread. Under tests, the
+/// calling test's environment stubs then apply on that thread too.
+#[cfg(test)]
+pub(crate) use crate::testutil::propagate_env as carry_env;
+#[cfg(not(test))]
+pub(crate) fn carry_env<R, F: FnOnce() -> R + Send>(f: F) -> F {
+    f
+}
+
 fn command_with(
     args: &[&str],
     cwd: Option<&Path>,
