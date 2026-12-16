@@ -1,6 +1,31 @@
 use std::path::PathBuf;
 
-use crate::layout::Node;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDirection {
+    Row,    // panes side by side
+    Column, // panes stacked
+}
+
+/// A pane to run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Pane {
+    /// None runs the user's shell.
+    pub command: Option<String>,
+    pub focus: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Split {
+    pub direction: SplitDirection,
+    pub panes: Vec<Panes>,
+}
+
+/// The panes of a session and how they are arranged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Panes {
+    Pane(Pane),
+    Split(Split),
+}
 
 /// A session to run.
 #[derive(Debug, Clone, PartialEq)]
@@ -12,8 +37,7 @@ pub struct Session {
     pub cwd: PathBuf,
     /// Variables set for every pane.
     pub env: Vec<(String, String)>,
-    /// The panes. Each pane has a command or runs the user's shell.
-    pub layout: Node,
+    pub panes: Panes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

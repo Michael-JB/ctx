@@ -2,8 +2,8 @@ use std::path::Path;
 use std::process::Stdio;
 
 use super::{CmdError, session_name};
-use crate::layout::{Node, Pane, SplitDirection};
 use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
+use crate::multiplexer::{Pane, Panes, SplitDirection};
 use crate::proc::{env_truthy, new_command};
 use crate::shellrun::via_shell;
 
@@ -35,22 +35,22 @@ fn tmux(args: &[&str]) -> Result<String, CmdError> {
 }
 
 /// The leaf a split hands its original region to.
-fn first_pane(node: &Node) -> &Pane {
+fn first_pane(node: &Panes) -> &Pane {
     match node {
-        Node::Pane(pane) => pane,
-        Node::Split(split) => first_pane(&split.panes[0]),
+        Panes::Pane(pane) => pane,
+        Panes::Split(split) => first_pane(&split.panes[0]),
     }
 }
 
 /// Subdivide pane_id according to the layout, returning (pane_id, pane) leaves.
 fn build<'a>(
-    node: &'a Node,
+    node: &'a Panes,
     pane_id: &str,
     cwd: &Path,
 ) -> Result<Vec<(String, &'a Pane)>, CmdError> {
     let split = match node {
-        Node::Pane(pane) => return Ok(vec![(pane_id.to_string(), pane)]),
-        Node::Split(split) => split,
+        Panes::Pane(pane) => return Ok(vec![(pane_id.to_string(), pane)]),
+        Panes::Split(split) => split,
     };
     let flag = match split.direction {
         SplitDirection::Row => "-h",
@@ -88,7 +88,7 @@ fn create_session(
     session: &str,
     cwd: &Path,
     env: &[(String, String)],
-    layout: &Node,
+    layout: &Panes,
 ) -> Result<(), MultiplexerError> {
     // Commands run as the panes' start commands: delivering them by typing
     // into a shell instead races its startup, and the kernel's canonical
@@ -160,7 +160,7 @@ impl Multiplexer for TmuxMultiplexer {
     fn create(&self, session: &Session) -> Result<(), MultiplexerError> {
         if !self.exists(&session.key) {
             let layout =
-                via_shell(&session.layout).map_err(|err| MultiplexerError(err.to_string()))?;
+                via_shell(&session.panes).map_err(|err| MultiplexerError(err.to_string()))?;
             create_session(
                 &session_name(&session.key),
                 &session.cwd,
@@ -202,12 +202,12 @@ mod tests {
     use crate::proc::fake_cli;
     use crate::proc::push_env;
 
-    fn session(key: &str, layout: Node) -> Session {
+    fn session(key: &str, layout: Panes) -> Session {
         Session {
             key: key.to_string(),
             cwd: PathBuf::from("/w").join(key),
             env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
-            layout,
+            panes: layout,
         }
     }
 
@@ -262,7 +262,7 @@ mod tests {
         // has-session fails: the session does not exist yet.
         let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
-        let layout = Node::Pane(Pane {
+        let layout = Panes::Pane(Pane {
             command: Some("claude hi".to_string()),
             ..Pane::default()
         });
@@ -286,7 +286,7 @@ mod tests {
         let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
 
         TmuxMultiplexer
-            .create(&session("a", Node::Pane(Pane::default())))
+            .create(&session("a", Panes::Pane(Pane::default())))
             .unwrap();
 
         let calls = calls(&log);
@@ -302,15 +302,15 @@ mod tests {
     fn split_panes_start_their_own_commands() {
         let env = test_env();
         let (log, _guard) = stub_tmux(&env, "");
-        let layout = Node::Split(crate::layout::Split {
+        let layout = Panes::Split(crate::multiplexer::Split {
             direction: SplitDirection::Row,
             panes: vec![
-                Node::Pane(Pane {
+                Panes::Pane(Pane {
                     command: Some("nvim".to_string()),
                     ..Pane::default()
                 }),
-                Node::Pane(Pane::default()),
-                Node::Pane(Pane {
+                Panes::Pane(Pane::default()),
+                Panes::Pane(Pane {
                     command: Some("htop".to_string()),
                     ..Pane::default()
                 }),
@@ -340,7 +340,7 @@ mod tests {
             log = log.display()
         );
         let _guard = fake_cli(env.root(), "tmux", &script);
-        let layout = Node::Pane(Pane {
+        let layout = Panes::Pane(Pane {
             command: Some(format!("claude {}", "x".repeat(20_000))),
             ..Pane::default()
         });
@@ -362,7 +362,7 @@ mod tests {
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
 
         TmuxMultiplexer
-            .create(&session("a", Node::Pane(Pane::default())))
+            .create(&session("a", Panes::Pane(Pane::default())))
             .unwrap();
 
         let calls = calls(&log);
