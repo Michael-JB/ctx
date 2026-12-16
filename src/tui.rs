@@ -2588,7 +2588,7 @@ fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
 }
 
 /// Map a theme colour (ansi name or hex) onto a terminal colour.
-fn theme_color(name: &str) -> Color {
+pub(crate) fn theme_color(name: &str) -> Color {
     if let Some(hex) = name.strip_prefix('#')
         && hex.len() == 6
         && let Ok(value) = u32::from_str_radix(hex, 16)

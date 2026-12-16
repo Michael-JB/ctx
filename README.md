@@ -146,6 +146,7 @@ split = "row"
 split = "column"
 [[layout.panes.panes]]
 command = "lazygit"
+scope = "repo"
 [[layout.panes.panes]]
 command = "nvim"
 
@@ -153,6 +154,10 @@ command = "nvim"
 builtin = "claude"
 focus = true
 ```
+
+A `command` pane with `scope = "repo"` runs its command inside a checkout, not
+in the context's directory. The pane shows a list of the context's checkouts
+and runs the command in the one you select.
 
 #### Pane builtins
 

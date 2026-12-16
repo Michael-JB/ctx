@@ -14,6 +14,7 @@ pub mod layout;
 pub mod migrate;
 pub mod multiplexer;
 pub mod multiplexers;
+pub mod picker;
 pub mod repos;
 pub mod shellrun;
 pub mod status;
