@@ -1172,8 +1172,7 @@ mod tests {
         let (_env, mut deps, _mux) = registered();
         deps.cfg.status = vec![crate::config::StatusColumn {
             name: "claude".to_string(),
-            command: Some("echo working".to_string()),
-            builtin: None,
+            source: crate::config::StatusSource::Command("echo working".to_string()),
             interval: None,
         }];
         create(&deps, "feat");
