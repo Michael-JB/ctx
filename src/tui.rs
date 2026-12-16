@@ -35,10 +35,8 @@ pub enum Request {
         name: String,
     },
     New {
-        /// None for a scratch context.
-        repo: Option<String>,
+        repos: Vec<contexts::RepoSpec>,
         name: String,
-        base: Option<String>,
     },
 }
 
@@ -1417,6 +1415,13 @@ impl CtxTui {
         name: String,
         base: Option<String>,
     ) {
+        let specs: Vec<contexts::RepoSpec> = repo
+            .into_iter()
+            .map(|repo| contexts::RepoSpec {
+                repo,
+                base: base.clone(),
+            })
+            .collect();
         if !self.mux.can_open_in_place() {
             if let Some(existing) = replace
                 && let Err(err) =
@@ -1425,16 +1430,11 @@ impl CtxTui {
                 self.alert(err.to_string());
                 return;
             }
-            self.outcome = Some(Request::New { repo, name, base });
+            self.outcome = Some(Request::New { repos: specs, name });
             self.quit = true;
             return;
         }
-        let refresh = match &self.prefetch {
-            Some((current, refresh)) if base.is_none() && Some(current) == repo.as_ref() => {
-                Some(refresh.clone())
-            }
-            _ => None,
-        };
+        let refreshes: contexts::Refreshes = self.prefetch.iter().cloned().collect();
         self.start_busy(Panel::Contexts);
         let cfg = self.cfg.clone();
         let mux = self.mux.clone();
@@ -1454,13 +1454,7 @@ impl CtxTui {
                 }));
                 return;
             }
-            let ctx = match contexts::create(
-                &cfg,
-                repo.as_deref(),
-                &name,
-                base.as_deref(),
-                refresh.as_ref(),
-            ) {
+            let ctx = match contexts::create(&cfg, &specs, &name, &refreshes) {
                 Err(err) => {
                     let _ = tx.send(Event::Worker(WorkerDone {
                         finish_busy: true,
@@ -3203,7 +3197,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         crate::testutil::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
-        contexts::create(&env.cfg, None, "pad", None, None).unwrap();
+        contexts::create(&env.cfg, &[], "pad", &contexts::Refreshes::new()).unwrap();
         let log = env.root().join("gh-args");
         let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
         let mut app = app(&env.cfg, TestMux::stub());

@@ -583,7 +583,8 @@ mod tests {
     #[test]
     fn checkout_scoped_columns_say_nothing_without_a_checkout() {
         let env = test_env();
-        let ctx = crate::contexts::create(&env.cfg, None, "pad", None, None).unwrap();
+        let ctx =
+            crate::contexts::create(&env.cfg, &[], "pad", &contexts::Refreshes::new()).unwrap();
         std::fs::write(agent_status_file(&ctx.path), "idle\n").unwrap();
         let mut cfg = env.cfg.clone();
         cfg.status = vec![

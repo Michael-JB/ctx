@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::checkout;
 use crate::config::Config;
 use crate::errors::{CtxError, Result, msg};
-use crate::git::new_command;
+use crate::git::{carry_env, new_command};
 use crate::repos;
 
 // A directory containing this is a context. ctx stores its state here.
@@ -336,34 +337,101 @@ fn random_name_from(cfg: &Config, adjectives: &[&str], animals: &[&str]) -> Resu
     Ok(free[pick].clone())
 }
 
-/// Test shorthand for `create` on a repo, with no refresh under way.
-#[cfg(test)]
-pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) -> Result<Context> {
-    create(cfg, Some(repo), name, base, None)
+/// A repo to check out in a context, with an optional base branch for
+/// its work branch (default: the repo's default branch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSpec {
+    pub repo: String,
+    pub base: Option<String>,
 }
 
-/// Create a context holding a checkout of `repo`, or none. `refresh` is as
-/// for `checkout::clone`.
+impl RepoSpec {
+    /// Parse `<repo>` or `<repo>@<base>`.
+    pub fn parse(raw: &str) -> RepoSpec {
+        let (repo, base) = match raw.split_once('@') {
+            Some((repo, base)) => (repo, Some(base.to_string())),
+            None => (raw, None),
+        };
+        RepoSpec {
+            repo: repo.to_string(),
+            base,
+        }
+    }
+}
+
+/// Mirror refreshes that are already running, keyed by repo.
+pub type Refreshes = HashMap<String, repos::Refresh>;
+
+/// Test shorthand for `create` with one repo and no running refresh.
+#[cfg(test)]
+pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) -> Result<Context> {
+    let spec = RepoSpec {
+        repo: repo.to_string(),
+        base: base.map(str::to_string),
+    };
+    create(cfg, &[spec], name, &Refreshes::new())
+}
+
+fn check_specs(cfg: &Config, specs: &[RepoSpec]) -> Result<()> {
+    for (index, spec) in specs.iter().enumerate() {
+        if spec.repo.is_empty() || spec.base.as_deref() == Some("") {
+            return msg("a repo is written <repo> or <repo>@<branch>, with neither part empty");
+        }
+        if !repos::repo_path(cfg, &spec.repo).exists() {
+            return msg(format!(
+                "repo '{}' is not registered (ctx repo add <url>)",
+                spec.repo
+            ));
+        }
+        if specs[..index].iter().any(|other| other.repo == spec.repo) {
+            return msg(format!("repo '{}' is given twice", spec.repo));
+        }
+    }
+    Ok(())
+}
+
+/// Clone every spec's repo into the context at `path`, in parallel.
+/// Each clone mostly waits on its own remote.
+fn clone_all(
+    cfg: &Config,
+    path: &Path,
+    branch: &str,
+    specs: &[RepoSpec],
+    refreshes: &Refreshes,
+) -> Result<()> {
+    std::thread::scope(|scope| {
+        let clones: Vec<_> = specs
+            .iter()
+            .map(|spec| {
+                scope.spawn(carry_env(move || {
+                    checkout::clone(
+                        cfg,
+                        &spec.repo,
+                        &path.join(&spec.repo),
+                        branch,
+                        spec.base.as_deref(),
+                        refreshes.get(&spec.repo),
+                    )
+                }))
+            })
+            .collect();
+        clones.into_iter().try_for_each(|clone| {
+            clone
+                .join()
+                .unwrap_or_else(|_| msg("a checkout failed unexpectedly"))
+        })
+    })
+}
+
+/// Create a context with one checkout per spec; `specs` may be empty.
+/// `refreshes` is used as in `checkout::clone`.
 pub fn create(
     cfg: &Config,
-    repo: Option<&str>,
+    specs: &[RepoSpec],
     name: &str,
-    base: Option<&str>,
-    refresh: Option<&repos::Refresh>,
+    refreshes: &Refreshes,
 ) -> Result<Context> {
-    match (repo, base) {
-        (Some(repo), _) if !repos::repo_path(cfg, repo).exists() => {
-            return msg(format!(
-                "repo '{repo}' is not registered (ctx repo add <url>)"
-            ));
-        }
-        (None, Some(base)) => {
-            return msg(format!(
-                "a context without a repo has no branch '{base}' to base on"
-            ));
-        }
-        _ => {}
-    }
+    check_specs(cfg, specs)?;
     let (name, branch) = check_new_name(cfg, name, None)?;
     let path = context_path(cfg, &name);
     std::fs::create_dir_all(&cfg.contexts_dir)?;
@@ -379,10 +447,7 @@ pub fn create(
     }
     let fill = || -> Result<()> {
         std::fs::create_dir(meta_dir(&path))?;
-        if let Some(repo) = repo {
-            checkout::clone(cfg, repo, &path.join(repo), &branch, base, refresh)?;
-        }
-        Ok(())
+        clone_all(cfg, &path, &branch, specs, refreshes)
     };
     if let Err(err) = fill() {
         // Remove a partial context so the name is free for a retry.
@@ -848,8 +913,10 @@ mod tests {
         commit_file(&origin, "new.txt", "x\n");
         let refresh = repos::Refresh::default();
         refresh.finish(Ok(()));
+        let refreshes = Refreshes::from([("origin".to_string(), refresh)]);
 
-        let ctx = super::create(&env.cfg, Some("origin"), "feat", None, Some(&refresh)).unwrap();
+        let ctx =
+            super::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes).unwrap();
 
         assert!(!co(&ctx).join("new.txt").exists());
     }
@@ -859,8 +926,9 @@ mod tests {
         let (env, _origin) = registered();
         let refresh = repos::Refresh::default();
         refresh.finish(msg("boom"));
+        let refreshes = Refreshes::from([("origin".to_string(), refresh)]);
 
-        let err = super::create(&env.cfg, Some("origin"), "feat", None, Some(&refresh))
+        let err = super::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes)
             .expect_err("a failed refresh must fail the create");
 
         assert_eq!(err.to_string(), "boom");
@@ -958,7 +1026,7 @@ mod tests {
     fn create_without_a_repo_makes_a_directory_holding_no_checkout() {
         let env = test_env();
 
-        let ctx = super::create(&env.cfg, None, "pad", None, None).unwrap();
+        let ctx = super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
 
         assert_eq!(ctx.path, env.cfg.contexts_dir.join("pad"));
         assert!(ctx.checkouts.is_empty());
@@ -970,23 +1038,93 @@ mod tests {
         let (env, _origin) = registered();
         create(&env, "origin", "feat");
 
-        let err = super::create(&env.cfg, None, "feat", None, None).expect_err("must reject");
+        let err = super::create(&env.cfg, &[], "feat", &Refreshes::new()).expect_err("must reject");
         assert!(err.to_string().contains("is already used"));
 
-        super::create(&env.cfg, None, "pad", None, None).unwrap();
+        super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
         let err = create_context(&env.cfg, "origin", "pad", None).expect_err("must reject");
         assert!(err.to_string().contains("is already used"));
     }
 
+    fn two_repos() -> TestEnv {
+        let (env, _origin) = registered();
+        let tool = env.make_origin("tool", false);
+        git(&["branch", "release"], &tool);
+        commit_file(&tool, "on-main.txt", "x\n");
+        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        env
+    }
+
+    fn specs(raw: &[&str]) -> Vec<RepoSpec> {
+        raw.iter().map(|raw| RepoSpec::parse(raw)).collect()
+    }
+
     #[test]
-    fn create_rejects_a_base_without_a_repo() {
-        let env = test_env();
+    fn create_checks_out_every_repo_on_the_context_s_branch() {
+        let env = two_repos();
 
-        let err =
-            super::create(&env.cfg, None, "pad", Some("main"), None).expect_err("must reject");
+        let ctx = super::create(
+            &env.cfg,
+            &specs(&["tool", "origin"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .unwrap();
 
-        assert!(err.to_string().contains("no branch 'main'"));
-        assert!(list_contexts(&env.cfg).is_empty());
+        let repos: Vec<&str> = ctx.checkouts.iter().map(|c| c.repo.as_str()).collect();
+        assert_eq!(repos, ["origin", "tool"]);
+        for checkout in &ctx.checkouts {
+            assert_eq!(checkout.path, ctx.path.join(&checkout.repo));
+            assert_eq!(checkout::current_branch(&checkout.path), "feat");
+        }
+    }
+
+    #[test]
+    fn create_bases_each_repo_on_its_own_branch() {
+        let env = two_repos();
+
+        let ctx = super::create(
+            &env.cfg,
+            &specs(&["origin", "tool@release"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .unwrap();
+
+        assert!(ctx.path.join("origin").join("README.md").exists());
+        assert!(!ctx.path.join("tool").join("on-main.txt").exists());
+    }
+
+    #[test]
+    fn create_with_one_failing_repo_leaves_nothing_behind() {
+        let env = two_repos();
+
+        let err = super::create(
+            &env.cfg,
+            &specs(&["origin", "tool@nope"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .expect_err("must reject");
+
+        assert!(err.to_string().contains("branch 'nope' not found"));
+        assert!(!context_path(&env.cfg, "feat").exists());
+    }
+
+    #[test]
+    fn create_rejects_a_repo_given_twice() {
+        let env = two_repos();
+
+        let err = super::create(
+            &env.cfg,
+            &specs(&["origin", "origin@release"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .expect_err("must reject");
+
+        assert!(err.to_string().contains("'origin' is given twice"));
+        assert!(!context_path(&env.cfg, "feat").exists());
     }
 
     #[test]
@@ -996,7 +1134,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "keep").unwrap();
 
-        let err = super::create(&env.cfg, None, "pad", None, None).expect_err("must reject");
+        let err = super::create(&env.cfg, &[], "pad", &Refreshes::new()).expect_err("must reject");
 
         assert!(err.to_string().contains("already exists"));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
@@ -1011,7 +1149,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(&target, &path).unwrap();
 
-        let err = super::create(&env.cfg, None, "pad", None, None).expect_err("must reject");
+        let err = super::create(&env.cfg, &[], "pad", &Refreshes::new()).expect_err("must reject");
 
         assert!(err.to_string().contains("already exists"));
         assert!(path.is_symlink());

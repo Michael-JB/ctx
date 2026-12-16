@@ -5,20 +5,25 @@ description: Manage isolated work contexts (fresh repo checkout + multiplexer se
 
 # Working with ctx contexts
 
-A context is a fresh clone of a registered repo (`ctx repo list`) on its
-own branch, wrapped in a terminal multiplexer session. Spin one off in
-the background:
+A context is a directory containing a fresh clone of zero or more registered
+repos (`ctx repo list`), all on a branch named after the context, plus a
+terminal multiplexer session. Create one in the background:
 
-    ctx new <repo> <name> --detach
+    ctx new <name> -r <repo> --detach
+
+To work on several repos in one context, list them. Each is cloned to
+`<context>/<repo>`:
+
+    ctx new <name> -r <repo>,<repo> --detach
 
 - Without `--detach` the command switches the user's terminal to the new
   session; keep it unless the user asks to jump straight in.
 - Report the name so the user can jump in with `ctx open <name>`.
-- `-b <branch>` bases the context on a branch other than the default.
+- `-r <repo>@<branch>` bases that repo on a branch other than its default.
 
 Given a task, seed it into the context:
 
-    ctx new <repo> <name> --detach --set prompt="investigate the flaky login test"
+    ctx new <name> -r <repo> --detach --set prompt="investigate the flaky login test"
 
 The seeded prompt is answered by the agent inside the new context, not by
 you. After creating the context, report its name and stop: do not work on
@@ -29,7 +34,7 @@ in their ctx layout, and create the context unseeded.
 
 For work that belongs to no repo (an experiment, a throwaway script):
 
-    ctx scratch <name> --detach
+    ctx new <name> --detach
 
 Takes `--set` and `--detach`.
 
