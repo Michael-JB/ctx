@@ -5,6 +5,7 @@
 //! response. Anything subprocess-heavy (creates, archives, status probes)
 //! runs on worker threads that only ever report back as events.
 
+mod bindings;
 mod checklist;
 mod render;
 mod table;
@@ -767,47 +768,36 @@ impl CtxTui {
                 self.modal = Some(Modal::Help { panel: self.panel });
             }
             KeyCode::Char('/') => self.action_filter(),
-            KeyCode::Char('n') if self.allow_mutation() => self.action_new(),
-            KeyCode::Enter => self.action_select(),
             _ => self.handle_panel_key(key),
         }
     }
 
-    /// Enter on a panel row: the panel's primary action, mutation-gated.
-    fn action_select(&mut self) {
-        if !self.allow_mutation() {
+    fn handle_panel_key(&mut self, key: KeyEvent) {
+        let Some(binding) = bindings::panel_bindings(self.panel)
+            .iter()
+            .find(|binding| binding.keys.contains(&key.code))
+        else {
+            return;
+        };
+        if binding.mutates && !self.allow_mutation() {
             return;
         }
-        match self.panel {
-            Panel::Contexts => self.action_open(),
-            Panel::Repos => {}
-            Panel::Archived => self.open_archived(),
-        }
-    }
-
-    fn handle_panel_key(&mut self, key: KeyEvent) {
-        let gated = self.allow_mutation();
-        match (self.panel, key.code) {
-            (Panel::Contexts, KeyCode::Char(' ')) if gated => self.action_open(),
-            (Panel::Archived, KeyCode::Char(' ')) if gated => self.open_archived(),
-            (Panel::Contexts, KeyCode::Char('o')) => self.action_open_pr(),
-            (Panel::Contexts, KeyCode::Char('a')) if gated => self.action_add_repos(),
-            (Panel::Contexts, KeyCode::Char('d')) if gated => self.action_archive(),
-            (Panel::Contexts, KeyCode::Char('D')) if gated => self.action_delete(),
-            (Panel::Contexts, KeyCode::Char('p')) if gated => self.action_archive_stale(),
-            (Panel::Contexts | Panel::Archived, KeyCode::Char('r')) if gated => {
-                self.action_rename()
-            }
-            (Panel::Repos, KeyCode::Char('a')) if gated => self.action_add_repo(),
-            (Panel::Repos, KeyCode::Char('*')) if gated => self.action_set_default_repo(),
-            (Panel::Repos, KeyCode::Char('d')) if gated => self.action_delete(),
-            (Panel::Archived, KeyCode::Char('u')) if gated => self.action_unarchive(),
-            (Panel::Archived, KeyCode::Char('d') | KeyCode::Char('D')) if gated => {
-                self.action_delete()
-            }
-            (Panel::Archived, KeyCode::Char('e')) if gated => self.action_empty_archive(),
-            (Panel::Archived, KeyCode::Char('p')) if gated => self.action_prune(),
-            _ => {}
+        use bindings::Action;
+        match binding.action {
+            Action::Open => self.action_open(),
+            Action::OpenArchived => self.open_archived(),
+            Action::OpenPrs => self.action_open_pr(),
+            Action::AddRepos => self.action_add_repos(),
+            Action::Archive => self.action_archive(),
+            Action::Delete => self.action_delete(),
+            Action::ArchiveStale => self.action_archive_stale(),
+            Action::Rename => self.action_rename(),
+            Action::New => self.action_new(),
+            Action::AddRepo => self.action_add_repo(),
+            Action::ToggleDefaultRepo => self.action_set_default_repo(),
+            Action::Unarchive => self.action_unarchive(),
+            Action::EmptyArchive => self.action_empty_archive(),
+            Action::Prune => self.action_prune(),
         }
     }
 

@@ -8,6 +8,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell as TableCell, Clear, Paragraph, Row, Table, Wrap};
 
+use super::bindings::panel_bindings;
 use super::checklist::ChecklistLine;
 use super::{CtxTui, Modal, Panel, PromptKind, SPINNER_FRAMES};
 
@@ -166,46 +167,17 @@ impl CtxTui {
     }
 
     pub(super) fn render_footer(&self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
-        let bindings: &[(&str, &str)] = match self.panel {
-            Panel::Contexts => &[
-                ("space", "Open"),
-                ("o", "Open PRs"),
-                ("a", "Add repos"),
-                ("d", "Archive"),
-                ("D", "Delete"),
-                ("p", "Archive stale"),
-                ("r", "Rename"),
-                ("n", "New context"),
-                ("/", "Filter"),
-                ("R", "Refresh"),
-                ("q", "Quit"),
-                ("?", "Help"),
-            ],
-            Panel::Repos => &[
-                ("a", "Add repo"),
-                ("*", "Toggle default"),
-                ("d", "Remove repo"),
-                ("n", "New context"),
-                ("/", "Filter"),
-                ("R", "Refresh"),
-                ("q", "Quit"),
-                ("?", "Help"),
-            ],
-            Panel::Archived => &[
-                ("space", "Unarchive + open"),
-                ("u", "Unarchive"),
-                ("d", "Delete"),
-                ("r", "Rename"),
-                ("e", "Empty"),
-                ("p", "Prune"),
-                ("n", "New context"),
-                ("/", "Filter"),
-                ("R", "Refresh"),
-                ("q", "Quit"),
-                ("?", "Help"),
-            ],
-        };
-        let mut bindings = bindings.to_vec();
+        let common = [
+            ("/", "Filter"),
+            ("R", "Refresh"),
+            ("q", "Quit"),
+            ("?", "Help"),
+        ];
+        let mut bindings: Vec<(&str, &str)> = panel_bindings(self.panel)
+            .iter()
+            .map(|binding| binding.footer)
+            .chain(common)
+            .collect();
         if self.filter.is_some() && !self.filter_editing() {
             bindings.insert(0, ("esc", "Clear filter"));
         }
@@ -457,33 +429,6 @@ pub(super) fn wrapped_lines(message: &str, width: usize) -> Vec<Line<'static>> {
 }
 
 pub(super) fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str)> {
-    let panel_bindings: &[(&str, &str)] = match panel {
-        Panel::Contexts => &[
-            ("enter / space", "open context"),
-            ("o", "open the context's PRs in the browser"),
-            ("a", "add repos to context"),
-            ("n", "new context"),
-            ("d", "archive context"),
-            ("D", "permanently delete context"),
-            ("p", "archive all stale (dimmed) contexts"),
-            ("r", "rename context"),
-        ],
-        Panel::Repos => &[
-            ("n", "new context"),
-            ("a", "add repo"),
-            ("*", "toggle as a default repo"),
-            ("d", "remove repo"),
-        ],
-        Panel::Archived => &[
-            ("enter / space", "unarchive and open context"),
-            ("u", "unarchive context"),
-            ("n", "new context"),
-            ("d / D", "permanently delete context"),
-            ("r", "rename context"),
-            ("e", "empty the archive"),
-            ("p", "prune old archived contexts"),
-        ],
-    };
     let common: &[(&str, &str)] = &[
         ("j / k / ↓ / ↑", "move within panel"),
         ("g / G", "jump to top / bottom"),
@@ -494,7 +439,11 @@ pub(super) fn panel_keybindings(panel: Panel) -> Vec<(&'static str, &'static str
         ("?", "this help"),
         ("q / ctrl+c", "quit"),
     ];
-    panel_bindings.iter().chain(common).copied().collect()
+    panel_bindings(panel)
+        .iter()
+        .map(|binding| binding.help)
+        .chain(common.iter().copied())
+        .collect()
 }
 
 /// Map a theme colour (ansi name or hex) onto a terminal colour.
