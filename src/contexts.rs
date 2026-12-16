@@ -188,13 +188,20 @@ fn stored_name(path: &Path) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// The live or the archived contexts directly under `root`, sorted by
-/// `recency` (latest first), then by name.
-fn scan(root: &Path, archived: bool, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
-    let mut keyed: Vec<(Option<SystemTime>, Context)> = sorted_dirs(root)
+/// Every context, live and archived, sorted by directory.
+fn list_all(cfg: &Config) -> Vec<Context> {
+    sorted_dirs(&cfg.contexts_dir)
         .into_iter()
         .filter(|dir| !dir_name(dir).ends_with(DELETING_SUFFIX))
         .filter_map(|dir| load(&dir))
+        .collect()
+}
+
+/// The live or the archived contexts, sorted by `recency` (latest first),
+/// then by name.
+fn list(cfg: &Config, archived: bool, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
+    let mut keyed: Vec<(Option<SystemTime>, Context)> = list_all(cfg)
+        .into_iter()
         .filter(|ctx| is_archived(ctx) == archived)
         .map(|ctx| (recency(&ctx), ctx))
         .collect();
@@ -204,7 +211,12 @@ fn scan(root: &Path, archived: bool, recency: fn(&Context) -> Option<SystemTime>
 
 /// All live contexts, most recently touched first.
 pub fn list_contexts(cfg: &Config) -> Vec<Context> {
-    scan(&cfg.contexts_dir, false, last_touched)
+    list(cfg, false, last_touched)
+}
+
+/// All archived contexts, most recently archived first.
+pub fn list_archived(cfg: &Config) -> Vec<Context> {
+    list(cfg, true, archived_at)
 }
 
 /// The name a context gets for a requested one: whitespace runs become a
@@ -215,41 +227,49 @@ pub fn slug(name: &str) -> String {
     name.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
-/// The context a name denotes among `candidates`.
-fn find_named(candidates: Vec<Context>, name: &str) -> Option<Context> {
+/// Resolve a context name among live and archived contexts alike. Names
+/// are unique across both.
+pub fn find_any(cfg: &Config, name: &str) -> Result<Context> {
     let name = slug(name);
-    candidates.into_iter().find(|ctx| ctx.name == name)
+    list_all(cfg)
+        .into_iter()
+        .find(|ctx| ctx.name == name)
+        .ok_or_else(|| CtxError::Msg(format!("no context '{name}'")))
 }
 
-/// Resolve a context name; names are globally unique.
+/// Resolve a live context by name.
 pub fn find_context(cfg: &Config, name: &str) -> Result<Context> {
-    find_named(list_contexts(cfg), name)
-        .ok_or_else(|| CtxError::Msg(format!("no context '{name}'")))
+    match find_any(cfg, name) {
+        Ok(ctx) if is_archived(&ctx) => msg(format!("no context '{name}'")),
+        found => found,
+    }
+}
+
+/// Resolve an archived context by name.
+pub fn find_archived(cfg: &Config, name: &str) -> Result<Context> {
+    match find_any(cfg, name) {
+        Ok(ctx) if is_archived(&ctx) => Ok(ctx),
+        _ => msg(format!("no archived context '{name}'")),
+    }
 }
 
 /// A name is free when no other context, live or archived, has it as its
 /// name or as its directory's name. `name` is slugged already.
 fn check_name_free(cfg: &Config, name: &str, exclude: Option<&Path>) -> Result<()> {
-    let taken = |ctxs: Vec<Context>| {
-        ctxs.iter()
-            .any(|ctx| ctx.name == name && Some(ctx.path.as_path()) != exclude)
-    };
-    if taken(list_contexts(cfg)) {
-        return msg(format!("context name '{name}' is already used"));
-    }
-    if taken(list_archived(cfg)) {
-        return msg(format!(
-            "context name '{name}' is already used by an archived context"
-        ));
+    let others: Vec<Context> = list_all(cfg)
+        .into_iter()
+        .filter(|ctx| Some(ctx.path.as_path()) != exclude)
+        .collect();
+    if let Some(taker) = others.iter().find(|ctx| ctx.name == name) {
+        return msg(if is_archived(taker) {
+            format!("context name '{name}' is already used by an archived context")
+        } else {
+            format!("context name '{name}' is already used")
+        });
     }
     // A renamed context keeps its directory and branches, which carry its
     // first name. Another context with that name would share both.
-    let mut all = list_contexts(cfg);
-    all.extend(list_archived(cfg));
-    let holder = all
-        .iter()
-        .find(|ctx| dir_name(&ctx.path) == name && Some(ctx.path.as_path()) != exclude);
-    if let Some(holder) = holder {
+    if let Some(holder) = others.iter().find(|ctx| dir_name(&ctx.path) == name) {
         return msg(format!(
             "'{name}' is the directory of context '{}'",
             holder.name
@@ -338,9 +358,8 @@ fn random_name_from(cfg: &Config, adjectives: &[&str], animals: &[&str]) -> Resu
     use rand::RngExt;
 
     // The names that `check_name_free` refuses.
-    let taken: std::collections::HashSet<String> = list_contexts(cfg)
+    let taken: std::collections::HashSet<String> = list_all(cfg)
         .into_iter()
-        .chain(list_archived(cfg))
         .flat_map(|ctx| [dir_name(&ctx.path), ctx.name])
         .collect();
     let free: Vec<String> = adjectives
@@ -521,24 +540,6 @@ pub fn add_checkouts(
     }
     cloned?;
     Ok(grown)
-}
-
-/// All archived contexts, most recently archived first.
-pub fn list_archived(cfg: &Config) -> Vec<Context> {
-    scan(&cfg.contexts_dir, true, archived_at)
-}
-
-/// Resolve an archived context by name.
-pub fn find_archived(cfg: &Config, name: &str) -> Result<Context> {
-    find_named(list_archived(cfg), name)
-        .ok_or_else(|| CtxError::Msg(format!("no archived context '{name}'")))
-}
-
-/// Resolve a context name among live and archived contexts alike.
-pub fn find_any(cfg: &Config, name: &str) -> Result<Context> {
-    let mut all = list_contexts(cfg);
-    all.extend(list_archived(cfg));
-    find_named(all, name).ok_or_else(|| CtxError::Msg(format!("no context '{name}'")))
 }
 
 /// Archive a context. Its directory does not move.
