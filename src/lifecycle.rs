@@ -1090,23 +1090,49 @@ mod tests {
     }
 
     #[test]
+    fn the_layout_s_builtins_are_told_of_new_checkouts() {
+        let (mut env, _origin) = registered();
+        env.cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
+            builtin: crate::builtins::find("echo"),
+            ..crate::layout::Pane::default()
+        });
+        let mux = FakeMux::default();
+        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+        let refreshes = Refreshes::default();
+        let empty = lifecycle.create(&[], "feat", &refreshes).unwrap();
+        crate::builtins::fake::told();
+
+        let ctx = lifecycle
+            .add_repos(&empty, &[RepoSpec::parse("origin")], &refreshes)
+            .unwrap();
+
+        assert_eq!(
+            crate::builtins::fake::told(),
+            [crate::builtins::fake::Told::CheckoutsAdded(vec![
+                ctx.checkouts[0].path.clone()
+            ])]
+        );
+    }
+
+    #[test]
     fn a_session_runs_builtin_panes_as_commands() {
         let (mut env, _origin) = registered();
         env.cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
-            builtin: crate::builtins::find("claude"),
+            builtin: crate::builtins::find("echo"),
             ..crate::layout::Pane::default()
         });
         let ctx = create(&env, "origin", "feat");
         let mux = FakeMux::default();
-        let values = HashMap::from([("prompt".to_string(), "hi".to_string())]);
+        let values = HashMap::from([("word".to_string(), "hi".to_string())]);
 
         Lifecycle::new(&env.cfg, &mux)
             .open(&ctx, Launch::Fresh(&values))
             .unwrap();
 
-        let commands = mux.commands();
-        assert!(commands[0].contains("ctx builtin claude trust; "));
-        assert!(commands[0].contains(" exec claude hi --add-dir "));
+        assert_eq!(
+            mux.commands(),
+            [format!("echo hi {}", ctx.checkouts[0].path.display())]
+        );
     }
 
     #[test]

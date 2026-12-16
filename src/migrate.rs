@@ -243,7 +243,7 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::*;
-    use crate::builtins::claude::transcripts::{project_key, resolved};
+    use crate::builtins::fake::Told;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::git::fixtures::origin_repo;
     use crate::repos;
@@ -496,19 +496,18 @@ mod tests {
     }
 
     #[test]
-    fn a_builtin_s_state_follows_the_context() {
+    fn builtins_are_told_that_the_directory_moved() {
         let env = registered();
-        let claude_dir = env.root().join("claude");
-        let _config_dir = crate::proc::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());
         let old = legacy_context(&env, &env.cfg.contexts_dir, "feat");
-        let projects = claude_dir.join("projects");
-        let before = projects.join(project_key(&resolved(&old)));
-        std::fs::create_dir_all(&before).unwrap();
+        crate::builtins::fake::told();
 
         migrate(&env.cfg).unwrap();
 
-        let after = projects.join(project_key(&resolved(&env.cfg.contexts_dir.join("feat"))));
-        assert!(after.is_dir());
-        assert!(!before.exists());
+        assert!(
+            crate::builtins::fake::told().contains(&Told::DirectoryMoved(
+                old,
+                env.cfg.contexts_dir.join("feat")
+            ))
+        );
     }
 }

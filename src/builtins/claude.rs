@@ -1,7 +1,7 @@
 //! The `claude` builtin: Claude Code in a pane.
 
 mod hook;
-pub mod transcripts;
+mod transcripts;
 mod trust;
 
 use std::path::{Path, PathBuf};

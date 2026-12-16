@@ -310,12 +310,12 @@ mod tests {
 
     #[test]
     fn pane_takes_a_builtin_with_args() {
-        let node = parse("builtin = \"claude\"\nargs = \"--model opus\"\nfocus = true").unwrap();
+        let node = parse("builtin = \"echo\"\nargs = \"--model opus\"\nfocus = true").unwrap();
 
         assert_eq!(
             node,
             Node::Pane(Pane {
-                builtin: builtins::find("claude"),
+                builtin: builtins::find("echo"),
                 args: Some("--model opus".to_string()),
                 focus: true,
                 ..Pane::default()
@@ -326,8 +326,7 @@ mod tests {
     #[test]
     fn pane_rejects_command_and_builtin_together() {
         assert!(
-            err("command = \"claude\"\nbuiltin = \"claude\"")
-                .contains("either a command or a builtin")
+            err("command = \"x\"\nbuiltin = \"echo\"").contains("either a command or a builtin")
         );
     }
 
@@ -388,18 +387,18 @@ mod tests {
         let node = Node::Split(Split {
             direction: SplitDirection::Row,
             panes: vec![
-                builtin_pane("claude", None, false),
+                builtin_pane("echo", None, false),
                 pane("nvim"),
                 Node::Pane(Pane::default()),
             ],
         });
 
-        assert_eq!(accepted_keys(&node), HashSet::from(["prompt"]));
+        assert_eq!(accepted_keys(&node), HashSet::from(["word"]));
     }
 
     #[test]
     fn accepted_keys_is_empty_without_builtins() {
-        assert_eq!(accepted_keys(&pane("claude")), HashSet::new());
+        assert_eq!(accepted_keys(&pane("nvim")), HashSet::new());
     }
 
     #[test]
@@ -423,7 +422,7 @@ mod tests {
     fn scope_rejects_unknown_values_and_panes_without_a_command() {
         assert!(err("command = \"x\"\nscope = \"tab\"").contains("scope must be one of"));
         assert!(err("scope = \"repo\"").contains("needs a command"));
-        assert!(err("builtin = \"claude\"\nscope = \"repo\"").contains("needs a command"));
+        assert!(err("builtin = \"echo\"\nscope = \"repo\"").contains("needs a command"));
     }
 
     #[test]
@@ -432,32 +431,12 @@ mod tests {
             direction: SplitDirection::Row,
             panes: vec![
                 pane("nvim"),
-                builtin_pane("claude", None, false),
-                builtin_pane("claude", None, false),
+                builtin_pane("echo", None, false),
+                builtin_pane("echo", None, false),
             ],
         });
 
-        assert_eq!(builtins_used(&node), [builtins::find("claude").unwrap()]);
-    }
-
-    /// A builtin that prints what it is given.
-    struct Echo;
-
-    impl Builtin for Echo {
-        fn name(&self) -> &'static str {
-            "echo"
-        }
-
-        fn command(&self, args: Option<&str>, launch: Launch, place: &Place) -> String {
-            let mut words = vec!["echo".to_string()];
-            words.extend(args.map(str::to_string));
-            match launch {
-                Launch::Fresh(values) => words.extend(values.get("word").cloned()),
-                Launch::Resume => words.push("again".to_string()),
-            }
-            words.extend(place.checkouts.iter().map(|dir| dir.display().to_string()));
-            words.join(" ")
-        }
+        assert_eq!(builtins_used(&node), [builtins::find("echo").unwrap()]);
     }
 
     /// A context directory with one checkout per repo.
@@ -504,7 +483,7 @@ mod tests {
             panes: vec![
                 pane("nvim"),
                 Node::Pane(Pane {
-                    builtin: Some(&Echo),
+                    builtin: builtins::find("echo"),
                     args: Some("-n".to_string()),
                     ..Pane::default()
                 }),
@@ -526,7 +505,7 @@ mod tests {
     #[test]
     fn resolve_tells_a_builtin_that_the_context_is_reopened() {
         let node = Node::Pane(Pane {
-            builtin: Some(&Echo),
+            builtin: builtins::find("echo"),
             ..Pane::default()
         });
 

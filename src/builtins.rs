@@ -5,7 +5,9 @@
 //! context reopened later, checkouts added to a running context. Each
 //! tool's specifics live in its own module, behind the `Builtin` trait.
 
-pub mod claude;
+mod claude;
+#[cfg(test)]
+pub mod fake;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -86,7 +88,10 @@ impl PartialEq for dyn Builtin {
 
 impl Eq for dyn Builtin {}
 
+#[cfg(not(test))]
 const ALL: &[&dyn Builtin] = &[&claude::Claude];
+#[cfg(test)]
+const ALL: &[&dyn Builtin] = &[&claude::Claude, &fake::Echo];
 
 pub fn all() -> &'static [&'static dyn Builtin] {
     ALL
