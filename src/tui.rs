@@ -1928,7 +1928,7 @@ mod tests {
     }
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
-        lifecycle::create_context(&env.cfg, repo, name, None).unwrap()
+        lifecycle::fixtures::create_context(&env.cfg, repo, name, None).unwrap()
     }
 
     fn slow_status_cfg(env: &TestEnv) -> Config {
@@ -2019,7 +2019,7 @@ mod tests {
         let (env, _origin) = registered();
         let cfg = slow_status_cfg(&env);
         for name in ["one", "two"] {
-            lifecycle::create_context(&cfg, "origin", name, None).unwrap();
+            lifecycle::fixtures::create_context(&cfg, "origin", name, None).unwrap();
         }
 
         let mut app = app(&cfg, FakeMux::default());
@@ -2574,7 +2574,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         crate::git::fixtures::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
-        lifecycle::create(&env.cfg, &[], "pad", &lifecycle::Refreshes::new()).unwrap();
+        lifecycle::fixtures::create(&env.cfg, &[], "pad", &lifecycle::Refreshes::new()).unwrap();
         let log = env.root().join("gh-args");
         let _gh = fake_cli(
             env.root(),
@@ -3745,7 +3745,7 @@ mod tests {
         let (env, _origin) = registered();
         let cfg = slow_status_cfg(&env);
         for name in ["one", "two"] {
-            lifecycle::create_context(&cfg, "origin", name, None).unwrap();
+            lifecycle::fixtures::create_context(&cfg, "origin", name, None).unwrap();
         }
         let mut app = app(&cfg, FakeMux::default());
 
