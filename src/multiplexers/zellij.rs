@@ -4,8 +4,8 @@ use std::process::Stdio;
 
 use sha2::{Digest, Sha256};
 
-use crate::layout::{Node, SplitDirection};
 use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
+use crate::multiplexer::{Panes, SplitDirection};
 use crate::proc::{env_truthy, env_var, new_command};
 use crate::shellrun::via_shell;
 
@@ -59,10 +59,10 @@ fn kdl_string(value: &str) -> String {
     format!("\"{escaped}\"")
 }
 
-fn render_node(node: &Node, cwd: &Path, indent: usize) -> Result<String, MultiplexerError> {
+fn render_node(node: &Panes, cwd: &Path, indent: usize) -> Result<String, MultiplexerError> {
     let pad = "    ".repeat(indent);
     let split = match node {
-        Node::Pane(pane) => {
+        Panes::Pane(pane) => {
             let argv = match &pane.command {
                 Some(command) => shlex::split(command).ok_or_else(|| {
                     MultiplexerError(format!("pane command has unbalanced quoting: {command}"))
@@ -87,7 +87,7 @@ fn render_node(node: &Node, cwd: &Path, indent: usize) -> Result<String, Multipl
             }
             return Ok(line);
         }
-        Node::Split(split) => split,
+        Panes::Split(split) => split,
     };
     // Zellij's split_direction names the split axis, not the arrangement:
     // "vertical" puts panes side by side, "horizontal" stacks them.
@@ -106,7 +106,7 @@ fn render_node(node: &Node, cwd: &Path, indent: usize) -> Result<String, Multipl
     ))
 }
 
-fn render_layout(layout: &Node, cwd: &Path) -> Result<String, MultiplexerError> {
+fn render_layout(layout: &Panes, cwd: &Path) -> Result<String, MultiplexerError> {
     Ok(format!(
         "layout {{\n    default_tab_template {{\n        children\n        pane size=1 borderless=true {{\n            plugin location=\"zellij:compact-bar\"\n        }}\n    }}\n    tab {{\n{}\n    }}\n}}\n",
         render_node(layout, cwd, 2)?
@@ -211,7 +211,7 @@ fn write_layout_file(session: &Session) -> Result<String, MultiplexerError> {
         .disable_cleanup(true)
         .tempfile()
         .map_err(to_mux_err)?;
-    let layout = via_shell(&session.layout).map_err(to_mux_err)?;
+    let layout = via_shell(&session.panes).map_err(to_mux_err)?;
     file.write_all(render_layout(&layout, &session.cwd)?.as_bytes())
         .map_err(to_mux_err)?;
     Ok(file.path().to_string_lossy().into_owned())
@@ -315,21 +315,21 @@ mod tests {
 
     use super::*;
     use crate::config::fixtures::test_env;
-    use crate::layout::{Pane, Split};
+    use crate::multiplexer::{Pane, Split};
     use crate::proc::fake_cli;
     use crate::proc::push_env;
 
-    fn session(key: &str, layout: Node) -> Session {
+    fn session(key: &str, layout: Panes) -> Session {
         Session {
             key: key.to_string(),
             cwd: PathBuf::from("/w").join(key),
             env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
-            layout,
+            panes: layout,
         }
     }
 
-    fn pane(command: &str) -> Node {
-        Node::Pane(Pane {
+    fn pane(command: &str) -> Panes {
+        Panes::Pane(Pane {
             command: Some(command.to_string()),
             ..Pane::default()
         })
@@ -393,14 +393,14 @@ mod tests {
 
     #[test]
     fn layout_puts_pane_in_cwd() {
-        let out = render_layout(&Node::Pane(Pane::default()), Path::new("/w")).unwrap();
+        let out = render_layout(&Panes::Pane(Pane::default()), Path::new("/w")).unwrap();
 
         assert!(out.contains("pane cwd=\"/w\""));
     }
 
     #[test]
     fn layout_uses_compact_bar_below_children() {
-        let out = render_layout(&Node::Pane(Pane::default()), Path::new("/w")).unwrap();
+        let out = render_layout(&Panes::Pane(Pane::default()), Path::new("/w")).unwrap();
 
         let children = out.find("children").unwrap();
         let bar = out.find("plugin location=\"zellij:compact-bar\"").unwrap();
@@ -436,7 +436,7 @@ mod tests {
         let _session = push_env("ZELLIJ_SESSION_NAME", "elsewhere");
 
         ZellijMultiplexer
-            .create(&session("a", Node::Pane(Pane::default())))
+            .create(&session("a", Panes::Pane(Pane::default())))
             .unwrap();
 
         let text = std::fs::read_to_string(&args_log).unwrap();
@@ -470,7 +470,7 @@ mod tests {
         let _guard = fake_cli(env.root(), "zellij", &script);
 
         ZellijMultiplexer
-            .create(&session("a", Node::Pane(Pane::default())))
+            .create(&session("a", Panes::Pane(Pane::default())))
             .unwrap();
 
         let log = std::fs::read_to_string(&args_log).unwrap();
@@ -505,10 +505,9 @@ mod tests {
 
     #[test]
     fn layout_marks_focus() {
-        let node = Node::Pane(Pane {
+        let node = Panes::Pane(Pane {
             command: Some("nvim".to_string()),
             focus: true,
-            ..Pane::default()
         });
 
         assert!(
@@ -520,9 +519,9 @@ mod tests {
 
     #[test]
     fn layout_maps_row_to_vertical_split() {
-        let node = Node::Split(Split {
+        let node = Panes::Split(Split {
             direction: SplitDirection::Row,
-            panes: vec![Node::Pane(Pane::default()), Node::Pane(Pane::default())],
+            panes: vec![Panes::Pane(Pane::default()), Panes::Pane(Pane::default())],
         });
 
         let out = render_layout(&node, Path::new("/w")).unwrap();
@@ -532,9 +531,9 @@ mod tests {
 
     #[test]
     fn layout_maps_column_to_horizontal_split() {
-        let node = Node::Split(Split {
+        let node = Panes::Split(Split {
             direction: SplitDirection::Column,
-            panes: vec![Node::Pane(Pane::default()), Node::Pane(Pane::default())],
+            panes: vec![Panes::Pane(Pane::default()), Panes::Pane(Pane::default())],
         });
 
         let out = render_layout(&node, Path::new("/w")).unwrap();

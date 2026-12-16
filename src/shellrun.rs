@@ -10,7 +10,7 @@
 
 use std::io::Write;
 
-use crate::layout::{Node, Pane, Split};
+use crate::multiplexer::{Pane, Panes, Split};
 use crate::proc::quote;
 
 // XXX Assumes $SHELL is a POSIX-family shell that runs its prompt hooks
@@ -48,17 +48,16 @@ fn launcher(command: &str) -> std::io::Result<String> {
 }
 
 /// Defer each command pane to a launcher run by the user's shell.
-pub fn via_shell(node: &Node) -> std::io::Result<Node> {
+pub fn via_shell(node: &Panes) -> std::io::Result<Panes> {
     Ok(match node {
-        Node::Pane(pane) => match &pane.command {
+        Panes::Pane(pane) => match &pane.command {
             None => node.clone(),
-            Some(command) => Node::Pane(Pane {
+            Some(command) => Panes::Pane(Pane {
                 command: Some(launcher(command)?),
                 focus: pane.focus,
-                ..Pane::default()
             }),
         },
-        Node::Split(split) => Node::Split(Split {
+        Panes::Split(split) => Panes::Split(Split {
             direction: split.direction,
             panes: split
                 .panes
@@ -72,10 +71,10 @@ pub fn via_shell(node: &Node) -> std::io::Result<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::SplitDirection;
+    use crate::multiplexer::SplitDirection;
 
-    fn script(node: &Node) -> String {
-        let Node::Pane(pane) = node else {
+    fn script(node: &Panes) -> String {
+        let Panes::Pane(pane) = node else {
             panic!("expected a pane")
         };
         let command = pane.command.as_deref().expect("pane has a command");
@@ -84,8 +83,8 @@ mod tests {
         std::fs::read_to_string(&argv[1]).expect("launcher script exists")
     }
 
-    fn command_pane(command: &str) -> Node {
-        Node::Pane(Pane {
+    fn command_pane(command: &str) -> Panes {
+        Panes::Pane(Pane {
             command: Some(command.to_string()),
             ..Pane::default()
         })
@@ -93,7 +92,7 @@ mod tests {
 
     #[test]
     fn leaves_plain_shell_panes_alone() {
-        let pane = Node::Pane(Pane {
+        let pane = Panes::Pane(Pane {
             focus: true,
             ..Pane::default()
         });
@@ -102,15 +101,14 @@ mod tests {
 
     #[test]
     fn defers_the_command_to_a_launcher_script() {
-        let pane = Node::Pane(Pane {
+        let pane = Panes::Pane(Pane {
             command: Some("nvim -R file.txt".to_string()),
             focus: true,
-            ..Pane::default()
         });
 
         let wrapped = via_shell(&pane).unwrap();
 
-        let Node::Pane(ref inner) = wrapped else {
+        let Panes::Pane(ref inner) = wrapped else {
             panic!("expected a pane")
         };
         assert!(inner.focus);
@@ -126,21 +124,21 @@ mod tests {
 
     #[test]
     fn recurses_into_splits() {
-        let split = Node::Split(Split {
+        let split = Panes::Split(Split {
             direction: SplitDirection::Row,
-            panes: vec![command_pane("nvim"), Node::Pane(Pane::default())],
+            panes: vec![command_pane("nvim"), Panes::Pane(Pane::default())],
         });
 
         let wrapped = via_shell(&split).unwrap();
 
-        let Node::Split(split) = wrapped else {
+        let Panes::Split(split) = wrapped else {
             panic!("expected a split")
         };
-        let Node::Pane(first) = &split.panes[0] else {
+        let Panes::Pane(first) = &split.panes[0] else {
             panic!("expected a pane")
         };
         assert!(first.command.as_deref().unwrap().starts_with("sh "));
-        assert_eq!(split.panes[1], Node::Pane(Pane::default()));
+        assert_eq!(split.panes[1], Panes::Pane(Pane::default()));
     }
 
     #[test]

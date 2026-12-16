@@ -111,35 +111,10 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::layout::{Node, Pane, resolve_layout};
-
-    fn pane(command: &str) -> Node {
-        Node::Pane(Pane {
-            command: Some(command.to_string()),
-            ..Pane::default()
-        })
-    }
 
     const LAUNCH: &str = "ctx builtin claude trust; \
         CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 CLAUDE_ENV_FILE=/w/feat/.ctx/env.sh \
         exec claude";
-
-    fn focused_pane(command: &str) -> Node {
-        Node::Pane(Pane {
-            command: Some(command.to_string()),
-            focus: true,
-            ..Pane::default()
-        })
-    }
-
-    fn builtin_pane(builtin: &str, args: Option<&str>, focus: bool) -> Node {
-        Node::Pane(Pane {
-            builtin: crate::builtins::find(builtin),
-            args: args.map(str::to_string),
-            focus,
-            ..Pane::default()
-        })
-    }
 
     /// A context directory with one checkout per repo.
     fn place(repos: &[&str]) -> Place {
@@ -159,96 +134,70 @@ mod tests {
     }
 
     #[test]
-    fn resolve_claude_passes_the_prompt_as_one_word() {
-        let node = resolve_layout(
-            &builtin_pane("claude", None, true),
+    fn passes_the_prompt_as_one_word() {
+        let command = Claude.command(
+            None,
             Launch::Fresh(&values(&[("prompt", "explore the bug")])),
             &place(&[]),
         );
 
         let quoted_prompt = r#"'"'"'explore the bug'"'"'"#;
-        assert_eq!(
-            node,
-            focused_pane(&format!("sh -c '{LAUNCH} {quoted_prompt}'"))
-        );
+        assert_eq!(command, format!("sh -c '{LAUNCH} {quoted_prompt}'"));
     }
 
     #[test]
-    fn resolve_claude_without_a_prompt() {
-        let node = resolve_layout(
-            &builtin_pane("claude", None, false),
+    fn without_a_prompt() {
+        let command = Claude.command(None, Launch::Fresh(&values(&[])), &place(&[]));
+
+        assert_eq!(command, format!("sh -c '{LAUNCH}'"));
+    }
+
+    #[test]
+    fn keeps_extra_args() {
+        let command = Claude.command(
+            Some("--model opus"),
             Launch::Fresh(&values(&[])),
             &place(&[]),
         );
 
-        assert_eq!(node, pane(&format!("sh -c '{LAUNCH}'")));
+        assert_eq!(command, format!("sh -c '{LAUNCH} --model opus'"));
     }
 
     #[test]
-    fn resolve_claude_keeps_extra_args() {
-        let node = resolve_layout(
-            &builtin_pane("claude", Some("--model opus"), false),
-            Launch::Fresh(&values(&[])),
-            &place(&[]),
-        );
+    fn on_a_recreated_session_resumes() {
+        let command = Claude.command(None, Launch::Resume, &place(&[]));
 
-        assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --model opus'")));
+        assert_eq!(command, format!("sh -c '{LAUNCH} --continue'"));
     }
 
     #[test]
-    fn resolve_claude_on_a_recreated_session_resumes() {
-        let node = resolve_layout(
-            &builtin_pane("claude", None, false),
-            Launch::Resume,
-            &place(&[]),
-        );
+    fn on_a_recreated_session_keeps_extra_args() {
+        let command = Claude.command(Some("--model opus"), Launch::Resume, &place(&[]));
 
-        assert_eq!(node, pane(&format!("sh -c '{LAUNCH} --continue'")));
+        assert_eq!(command, format!("sh -c '{LAUNCH} --model opus --continue'"));
     }
 
     #[test]
-    fn resolve_claude_on_a_recreated_session_keeps_extra_args() {
-        let node = resolve_layout(
-            &builtin_pane("claude", Some("--model opus"), false),
-            Launch::Resume,
-            &place(&[]),
-        );
-
-        assert_eq!(
-            node,
-            pane(&format!("sh -c '{LAUNCH} --model opus --continue'"))
-        );
-    }
-
-    #[test]
-    fn resolve_claude_hands_over_every_checkout_after_the_prompt() {
-        let node = resolve_layout(
-            &builtin_pane("claude", None, false),
+    fn hands_over_every_checkout_after_the_prompt() {
+        let command = Claude.command(
+            None,
             Launch::Fresh(&values(&[("prompt", "go")])),
             &place(&["api", "web"]),
         );
 
         assert_eq!(
-            node,
-            pane(&format!(
-                "sh -c '{LAUNCH} go --add-dir /w/feat/api /w/feat/web'"
-            ))
+            command,
+            format!("sh -c '{LAUNCH} go --add-dir /w/feat/api /w/feat/web'")
         );
     }
 
     #[test]
-    fn resolve_claude_on_a_recreated_session_hands_over_every_checkout() {
-        let node = resolve_layout(
-            &builtin_pane("claude", None, false),
-            Launch::Resume,
-            &place(&["api"]),
-        );
+    fn on_a_recreated_session_hands_over_every_checkout() {
+        let command = Claude.command(None, Launch::Resume, &place(&["api"]));
 
         assert_eq!(
-            node,
-            pane(&format!(
-                "sh -c '{LAUNCH} --continue --add-dir /w/feat/api'"
-            ))
+            command,
+            format!("sh -c '{LAUNCH} --continue --add-dir /w/feat/api'")
         );
     }
 }

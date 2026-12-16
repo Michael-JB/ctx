@@ -214,7 +214,7 @@ impl<'a> Lifecycle<'a> {
             key: ctx.dir_name(),
             cwd: ctx.path.clone(),
             env,
-            layout: crate::layout::resolve_layout(&self.cfg.layout, launch, &place),
+            panes: crate::layout::resolve_layout(&self.cfg.layout, launch, &place),
         }
     }
 

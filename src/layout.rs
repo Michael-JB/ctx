@@ -3,38 +3,16 @@ use std::collections::HashSet;
 use toml::{Table, Value};
 
 use crate::builtins::{self, Builtin, Launch, Place};
+use crate::multiplexer::{self, Panes, SplitDirection};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 #[error("{0}")]
 pub struct LayoutError(pub String);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitDirection {
-    Row,    // panes side by side
-    Column, // panes stacked
-}
-
-impl SplitDirection {
-    const ALL: &[(&str, SplitDirection)] = &[
-        ("row", SplitDirection::Row),
-        ("column", SplitDirection::Column),
-    ];
-
-    fn parse(raw: &str) -> Option<SplitDirection> {
-        Self::ALL
-            .iter()
-            .find(|(name, _)| *name == raw)
-            .map(|(_, direction)| *direction)
-    }
-
-    fn names() -> String {
-        Self::ALL
-            .iter()
-            .map(|(name, _)| *name)
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-}
+const DIRECTIONS: &[(&str, SplitDirection)] = &[
+    ("row", SplitDirection::Row),
+    ("column", SplitDirection::Column),
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Pane {
@@ -111,10 +89,18 @@ fn parse_node(data: &Table) -> Result<Node, LayoutError> {
             return Err(LayoutError(format!("unknown split key(s): {unknown}")));
         }
         let raw = coerce_string(&data["split"]);
-        let Some(direction) = SplitDirection::parse(&raw) else {
+        let Some(direction) = DIRECTIONS
+            .iter()
+            .find(|(name, _)| *name == raw)
+            .map(|(_, direction)| *direction)
+        else {
             return Err(LayoutError(format!(
                 "split must be one of {}, got '{raw}'",
-                SplitDirection::names()
+                DIRECTIONS
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         };
         let panes = match data.get("panes") {
@@ -219,26 +205,24 @@ pub fn builtins_used(node: &Node) -> Vec<&'static dyn Builtin> {
     used
 }
 
-/// Replace builtin and repo-scoped panes with plain command panes for
-/// a session in `place`.
-pub fn resolve_layout(node: &Node, launch: Launch, place: &Place) -> Node {
+/// The panes a session in `place` runs for the layout.
+pub fn resolve_layout(node: &Node, launch: Launch, place: &Place) -> Panes {
     match node {
         Node::Pane(pane) => {
             let command = match (&pane.builtin, &pane.command) {
-                (Some(builtin), _) => builtin.command(pane.args.as_deref(), launch, place),
+                (Some(builtin), _) => Some(builtin.command(pane.args.as_deref(), launch, place)),
                 // The pane runs the picker, and the picker runs the command.
                 (None, Some(command)) if pane.repo_scoped => {
-                    format!("ctx internal in-repo -- {command}")
+                    Some(format!("ctx internal in-repo -- {command}"))
                 }
-                _ => return node.clone(),
+                (None, command) => command.clone(),
             };
-            Node::Pane(Pane {
-                command: Some(command),
+            Panes::Pane(multiplexer::Pane {
+                command,
                 focus: pane.focus,
-                ..Pane::default()
             })
         }
-        Node::Split(split) => Node::Split(Split {
+        Node::Split(split) => Panes::Split(multiplexer::Split {
             direction: split.direction,
             panes: split
                 .panes
@@ -486,11 +470,10 @@ mod tests {
         }
     }
 
-    fn focused_pane(command: &str) -> Node {
-        Node::Pane(Pane {
+    fn ran(command: &str) -> Panes {
+        Panes::Pane(multiplexer::Pane {
             command: Some(command.to_string()),
-            focus: true,
-            ..Pane::default()
+            focus: false,
         })
     }
 
@@ -507,7 +490,10 @@ mod tests {
 
         assert_eq!(
             resolved,
-            focused_pane("ctx internal in-repo -- lazygit --debug")
+            Panes::Pane(multiplexer::Pane {
+                command: Some("ctx internal in-repo -- lazygit --debug".to_string()),
+                focus: true,
+            })
         );
     }
 
@@ -530,9 +516,9 @@ mod tests {
 
         assert_eq!(
             resolved,
-            Node::Split(Split {
+            Panes::Split(multiplexer::Split {
                 direction: SplitDirection::Column,
-                panes: vec![pane("nvim"), pane("echo -n x /w/feat/api")],
+                panes: vec![ran("nvim"), ran("echo -n x /w/feat/api")],
             })
         );
     }
@@ -546,6 +532,6 @@ mod tests {
 
         let resolved = resolve_layout(&node, Launch::Resume, &place(&[]));
 
-        assert_eq!(resolved, pane("echo again"));
+        assert_eq!(resolved, ran("echo again"));
     }
 }

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::layout::Node;
+use crate::multiplexer::Panes;
 use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
 
 /// A request to the multiplexer, with the key of its session.
@@ -70,15 +70,15 @@ impl FakeMux {
 
     /// The pane commands of the last session that was created or opened.
     pub fn commands(&self) -> Vec<String> {
-        fn collect(node: &Node, into: &mut Vec<String>) {
+        fn collect(node: &Panes, into: &mut Vec<String>) {
             match node {
-                Node::Pane(pane) => into.extend(pane.command.clone()),
-                Node::Split(split) => split.panes.iter().for_each(|pane| collect(pane, into)),
+                Panes::Pane(pane) => into.extend(pane.command.clone()),
+                Panes::Split(split) => split.panes.iter().for_each(|pane| collect(pane, into)),
             }
         }
         let mut commands = Vec::new();
         if let Some(session) = self.state().sessions.last() {
-            collect(&session.layout, &mut commands);
+            collect(&session.panes, &mut commands);
         }
         commands
     }
