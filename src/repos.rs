@@ -136,7 +136,7 @@ fn check_repo_name(name: &str) -> Result<()> {
     // A checkout is a directory of this name in its context: '.' and '..'
     // are not directories of their own, '.git' would make the context look
     // like a repository, and '.ctx' is where a context keeps its own state.
-    if name.chars().all(|ch| ch == '.') || name == ".git" || name == ".ctx" {
+    if name.chars().all(|ch| ch == '.') || name == ".git" || name == crate::contexts::META_DIR {
         return msg(format!("repo name '{name}' is not a usable directory name"));
     }
     // XXX: Remove in 4.0. Only the migration mistakes such a repo's

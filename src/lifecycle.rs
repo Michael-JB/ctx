@@ -127,7 +127,14 @@ impl<'a> Lifecycle<'a> {
                 return msg(format!("'{}' already has '{}'", ctx.name, spec.repo));
             }
         }
-        let branch = contexts::branch_of(self.cfg, ctx);
+        // Use the branch the existing checkouts are on: the user may have
+        // moved them off the branch they were created on.
+        let branch = ctx
+            .checkouts
+            .iter()
+            .map(|checkout| checkout::current_branch(&checkout.path))
+            .find(|branch| !branch.is_empty())
+            .unwrap_or_else(|| contexts::first_branch(self.cfg, ctx));
         // A failed clone removes its own directory. Successful clones are kept.
         let cloned = self.clone_all(&ctx.path, &branch, specs, refreshes);
         let grown = contexts::reload(ctx);
