@@ -25,7 +25,7 @@ use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
 use crate::dates;
 use crate::errors::{CtxError, Result as CtxResult};
-use crate::git::{git_quiet, new_command};
+use crate::git::{carry_env, git_quiet, new_command};
 use crate::multiplexer::Multiplexer;
 use crate::{checkout, forge, repos, status};
 
@@ -423,14 +423,6 @@ fn report_staged(tx: &Sender<Event>, staged: CtxResult<Vec<PathBuf>>) {
             let _ = contexts::finish_removal(&doomed);
         });
     }
-}
-
-// Scoped fetch threads carry the calling test's env stubs along.
-#[cfg(test)]
-use crate::testutil::propagate_env as carry_env;
-#[cfg(not(test))]
-fn carry_env<R, F: FnOnce() -> R + Send>(f: F) -> F {
-    f
 }
 
 impl CtxTui {
