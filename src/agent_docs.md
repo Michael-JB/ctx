@@ -21,8 +21,11 @@ and the session keeps running):
 
     ctx add <name> <repo>
 
+Sessions and agents start in the context's directory, which is the parent
+of the clones. Run git and repo tooling inside `<context>/<repo>`.
+
 - Without `--detach` the command switches the user's terminal to the new
-  session; keep it unless the user asks to jump straight in.
+  session. Pass `--detach` unless the user asks to jump straight in.
 - Report the name so the user can jump in with `ctx open <name>`.
 - `-r <repo>@<branch>` bases that repo on a branch other than its default.
 
