@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::checkout;
 use crate::config::Config;
 use crate::errors::{CtxError, Result, msg};
-use crate::git::{git, git_quiet, new_command};
+use crate::git::{git_quiet, new_command};
 use crate::repos;
 
 // Keeps the `ctx--<repo>--<name>` shape for scratch contexts, so a session
@@ -346,9 +347,7 @@ pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) 
     create_context_with(cfg, repo, name, base, None)
 }
 
-/// Check out `repo` as a new context. A mirror refresh already under way is
-/// awaited in place of fetching here (it is only consulted when no base is
-/// given).
+/// Check out `repo` as a new context. `refresh` is as for `checkout::clone`.
 fn create_context_with(
     cfg: &Config,
     repo: &str,
@@ -356,86 +355,19 @@ fn create_context_with(
     base: Option<&str>,
     refresh: Option<&repos::Refresh>,
 ) -> Result<Context> {
-    let mirror = repos::repo_path(cfg, repo);
-    if !mirror.exists() {
+    if !repos::repo_path(cfg, repo).exists() {
         return msg(format!(
             "repo '{repo}' is not registered (ctx repo add <url>)"
         ));
     }
     let (name, branch) = check_new_name(cfg, name, None)?;
     let path = context_path(cfg, Some(repo), &name);
-
-    let (base, fetch_base) = match base {
-        None => {
-            match refresh {
-                Some(refresh) => refresh.wait()?,
-                None => repos::update_repo(cfg, repo)?,
-            }
-            (repos::default_branch(cfg, repo)?, false)
-        }
-        // The mirror only carries the default branch; fetch the base into the context.
-        Some(base) => (base.to_string(), true),
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // A directory that predates the clone is not ours to delete on failure.
-    let preexisting = path.exists();
+    checkout::clone(cfg, repo, &path, &branch, base, refresh)?;
     let ctx = Context {
         repo: Some(repo.to_string()),
         name,
-        path: path.clone(),
+        path,
     };
-    let checkout = || -> Result<()> {
-        git_quiet(
-            &["clone", &mirror.to_string_lossy(), &path.to_string_lossy()],
-            None,
-        )?;
-        let url = repos::repo_url(cfg, repo)?;
-        git_quiet(&["remote", "set-url", "origin", &url], Some(&path))?;
-        if fetch_base && git_quiet(&["fetch", "origin", &base], Some(&path)).is_err() {
-            remove_context(&ctx)?;
-            return msg(format!("branch '{base}' not found on origin of '{repo}'"));
-        }
-        if !fetch_base
-            && !git_quiet(
-                &["for-each-ref", &format!("refs/heads/{branch}")],
-                Some(&path),
-            )?
-            .is_empty()
-        {
-            // The clone's default branch may already bear the requested name
-            // (e.g. a context named after it); adopt it instead of forking it.
-            git_quiet(&["checkout", &branch], Some(&path))?;
-        } else if !git_quiet(
-            &["for-each-ref", &format!("refs/remotes/origin/{base}")],
-            Some(&path),
-        )?
-        .is_empty()
-        {
-            git_quiet(
-                &[
-                    "checkout",
-                    "--no-track",
-                    "-b",
-                    &branch,
-                    &format!("origin/{base}"),
-                ],
-                Some(&path),
-            )?;
-        } else {
-            // An empty repo has no commit to branch from; start the work branch unborn.
-            git_quiet(&["checkout", "--no-track", "-b", &branch], Some(&path))?;
-        }
-        Ok(())
-    };
-    if let Err(err) = checkout() {
-        // A half-made checkout would squat on the name; leave nothing behind.
-        if !preexisting {
-            let _ = std::fs::remove_dir_all(&path);
-        }
-        return Err(err);
-    }
     touch(&ctx);
     Ok(ctx)
 }
@@ -615,34 +547,16 @@ pub fn rename_context(cfg: &Config, ctx: &Context, name: &str) -> Result<Context
     })
 }
 
-/// The checkout's branch, read from `.git/HEAD` to spare a subprocess.
-///
-/// Anything but a symbolic ref to a branch (e.g. a detached HEAD's raw
-/// hash) reads as no branch, like `git branch --show-current`. So does an
-/// unreadable HEAD: a checkout damaged on disk must not break listings.
 pub fn current_branch(ctx: &Context) -> String {
-    let Ok(head) = std::fs::read_to_string(ctx.path.join(".git").join("HEAD")) else {
-        return String::new();
-    };
-    head.trim()
-        .strip_prefix("ref: refs/heads/")
-        .unwrap_or("")
-        .to_string()
+    checkout::current_branch(&ctx.path)
 }
 
 pub fn is_dirty(ctx: &Context) -> Result<bool> {
-    Ok(!git(&["status", "--porcelain"], Some(&ctx.path))?.is_empty())
+    checkout::is_dirty(&ctx.path)
 }
 
 pub fn unpushed_commits(ctx: &Context) -> Result<Vec<String>> {
-    let out = git(
-        &["log", "--branches", "--not", "--remotes", "--oneline"],
-        Some(&ctx.path),
-    )?;
-    if out.is_empty() {
-        return Ok(Vec::new());
-    }
-    Ok(out.lines().map(str::to_string).collect())
+    checkout::unpushed_commits(&ctx.path)
 }
 
 /// Take a context off its name with one rename; the returned corpse is
