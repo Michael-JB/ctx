@@ -227,7 +227,7 @@ impl ZellijMultiplexer {
             .disable_cleanup(true)
             .tempfile()
             .map_err(to_mux_err)?;
-        let layout = via_shell(&resolve_layout(&self.layout, values)).map_err(to_mux_err)?;
+        let layout = via_shell(&resolve_layout(&self.layout, values, ctx)).map_err(to_mux_err)?;
         file.write_all(render_layout(&layout, &ctx.path)?.as_bytes())
             .map_err(to_mux_err)?;
         Ok(file.path().to_string_lossy().into_owned())
@@ -538,7 +538,10 @@ mod tests {
         let script_path =
             &content[args_start..content[args_start..].find('"').unwrap() + args_start];
         let script = std::fs::read_to_string(script_path).unwrap();
-        assert!(script.contains("ctx builtin claude trust; exec claude '\"'\"'explore x'\"'\"'"));
+        assert!(script.contains(
+            "ctx builtin claude trust; CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 \
+             exec claude '\"'\"'explore x'\"'\"' --add-dir /w/repo"
+        ));
     }
 
     #[test]

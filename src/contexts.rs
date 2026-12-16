@@ -64,6 +64,11 @@ pub fn find_root(from: &Path) -> Option<&Path> {
     from.ancestors().find(|dir| meta_dir(dir).is_dir())
 }
 
+/// The context that contains `from`, if any.
+pub fn containing(from: &Path) -> Option<Context> {
+    find_root(from).map(load)
+}
+
 fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path)
         .and_then(|meta| meta.modified())
@@ -459,8 +464,8 @@ pub fn create(
     Ok(ctx)
 }
 
-/// Check out further repos in a live context, on the branch its checkouts
-/// are on already.
+/// Check out more repos in a live context, on the branch its existing
+/// checkouts are on, and notify the layout's builtins of the new checkouts.
 pub fn add_checkouts(
     cfg: &Config,
     ctx: &Context,
@@ -483,7 +488,17 @@ pub fn add_checkouts(
         .unwrap_or_else(|| branch_for(cfg, &ctx.name));
     // A failed clone removes its own directory. Successful clones are kept.
     let cloned = clone_all(cfg, &ctx.path, &branch, specs, refreshes);
-    cloned.map(|()| load(&ctx.path))
+    // Include the clones that succeeded even if another clone failed.
+    let added: Vec<PathBuf> = specs
+        .iter()
+        .map(|spec| ctx.path.join(&spec.repo))
+        .filter(|path| is_clone(path))
+        .collect();
+    for builtin in crate::layout::builtins_used(&cfg.layout) {
+        crate::builtins::checkouts_added(builtin, &added);
+    }
+    cloned?;
+    Ok(load(&ctx.path))
 }
 
 pub fn archive_path(cfg: &Config, name: &str) -> PathBuf {

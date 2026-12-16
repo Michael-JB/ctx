@@ -176,7 +176,7 @@ impl Multiplexer for TmuxMultiplexer {
         values: Option<&HashMap<String, String>>,
     ) -> Result<(), MultiplexerError> {
         if !self.exists(ctx) {
-            let layout = via_shell(&resolve_layout(&self.layout, values))
+            let layout = via_shell(&resolve_layout(&self.layout, values, ctx))
                 .map_err(|err| MultiplexerError(err.to_string()))?;
             create_session(&session_name(ctx), &ctx.path, &layout)?;
         }
@@ -302,7 +302,11 @@ mod tests {
         let launcher = shlex::split(new_sessions[0].last().unwrap()).unwrap();
         assert_eq!(launcher[0], "sh");
         let script = std::fs::read_to_string(&launcher[1]).unwrap();
-        assert!(script.contains("exec sh -c 'ctx builtin claude trust; exec claude hi' <&9 9<&-"));
+        assert!(script.contains(
+            "exec sh -c 'ctx builtin claude trust; \
+             CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 exec claude hi --add-dir /w/repo' \
+             <&9 9<&-"
+        ));
     }
 
     #[test]

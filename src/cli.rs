@@ -131,7 +131,9 @@ enum BuiltinCommands {
 enum ClaudeCommands {
     /// Feed the agent status column from a Claude Code hook event on stdin.
     StatusHook,
-    /// Mark the current directory trusted so Claude Code skips its trust dialog.
+    /// Mark directories as trusted so Claude Code skips its trust dialogs:
+    /// inside a context, the context's directory and its checkouts;
+    /// otherwise the current directory.
     Trust,
 }
 
@@ -598,7 +600,17 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
                     std::io::Read::read_to_string(&mut std::io::stdin(), &mut raw)?;
                     claude_hook::handle(&raw, &cwd);
                 }
-                ClaudeCommands::Trust => claude_trust::trust(&cwd),
+                ClaudeCommands::Trust => {
+                    // In a context, trust the checkouts too, not only the directory
+                    // the agent starts in.
+                    let dirs = match contexts::containing(&cwd) {
+                        Some(ctx) => std::iter::once(ctx.path)
+                            .chain(ctx.checkouts.into_iter().map(|checkout| checkout.path))
+                            .collect(),
+                        None => vec![cwd],
+                    };
+                    claude_trust::trust(&dirs)
+                }
             }
         }
         Commands::Repo(command) => return cmd_repo(deps, io, &command),

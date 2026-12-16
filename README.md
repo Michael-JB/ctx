@@ -168,6 +168,10 @@ builtin = "claude"
 args = "--model opus"      # optional extra flags
 ```
 
+Claude starts in the context's directory. Every checkout is passed to it as a
+trusted additional directory, so each repo's `CLAUDE.md`, skills and commands
+are loaded.
+
 `ctx new --set prompt="..."` hands it an initial prompt, so an agent (or
 you) can spin off an exploration into its own context:
 
