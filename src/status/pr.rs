@@ -1,6 +1,4 @@
-use std::time::Duration;
-
-use super::Source;
+use super::{Source, TIMEOUT};
 use crate::contexts::{Checkout, Context};
 use crate::forge;
 
@@ -44,5 +42,3 @@ impl Source for Pr {
         }
     }
 }
-
-const TIMEOUT: Duration = Duration::from_secs(2);

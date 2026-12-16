@@ -6,7 +6,7 @@ mod github;
 mod gitlab;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::proc::new_command;
 
@@ -39,10 +39,12 @@ pub fn open_pr(dir: &Path) -> Result<(), String> {
 
 /// `Forge::pr_status` for the checkout in `dir` and its current branch.
 pub fn pr_status(dir: &Path, timeout: Duration) -> Option<String> {
-    let git = |args: &[&str]| crate::git::first_line(args, dir, timeout);
-    let remote = git(&["remote", "get-url", "origin"])?;
-    let branch = git(&["branch", "--show-current"])?;
-    of(&remote).pr_status(dir, &remote, &branch, timeout)
+    // One budget for the three calls.
+    let deadline = Instant::now() + timeout;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let remote = crate::git::first_line(&["remote", "get-url", "origin"], dir, left())?;
+    let branch = crate::git::first_line(&["branch", "--show-current"], dir, left())?;
+    of(&remote).pr_status(dir, &remote, &branch, left())
 }
 
 /// Run a forge's own program in `dir`, to open a pull request.
