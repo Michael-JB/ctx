@@ -1044,14 +1044,20 @@ impl CtxTui {
             self.quit = true;
             return;
         }
-        let opened =
-            Lifecycle::new(&self.cfg, self.mux.as_ref()).open(&ctx, lifecycle::Launch::Resume);
+        let mut unarchived = false;
+        let opened = Lifecycle::new(&self.cfg, self.mux.as_ref()).open(
+            &ctx,
+            lifecycle::Launch::Resume,
+            || unarchived = true,
+        );
+        // The context left the Archived panel, even if opening then failed.
+        if unarchived {
+            self.reload();
+        }
         match opened {
             Err(err) => self.alert(err.to_string()),
-            Ok(_) if self.exit_on_open => self.quit = true,
-            // The context left the Archived panel.
-            Ok(true) => self.reload(),
-            Ok(false) => {}
+            Ok(()) if self.exit_on_open => self.quit = true,
+            Ok(()) => {}
         }
     }
 
@@ -1331,7 +1337,7 @@ impl CtxTui {
                 finish_busy: true,
                 ..WorkerDone::default()
             }));
-            let opened = lifecycle.open(&ctx, lifecycle::Launch::Fresh(&HashMap::new()));
+            let opened = lifecycle.open(&ctx, lifecycle::Launch::Fresh(&HashMap::new()), || {});
             let _ = tx.send(Event::Worker(WorkerDone {
                 alert: opened.as_ref().err().map(|err| err.to_string()),
                 exit: opened.is_ok() && exit_on_open,
@@ -2155,7 +2161,7 @@ mod tests {
         let two = contexts::find_context(&env.cfg, "two").unwrap();
 
         Lifecycle::new(&env.cfg, app.mux.as_ref())
-            .open(&two, lifecycle::Launch::Resume)
+            .open(&two, lifecycle::Launch::Resume, || {})
             .unwrap();
         app.reload();
 

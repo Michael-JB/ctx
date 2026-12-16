@@ -162,16 +162,18 @@ impl<'a> Lifecycle<'a> {
         Ok(grown)
     }
 
-    /// Open the context's session, creating it if it does not exist. An
-    /// archived context is unarchived first; the result says whether it was.
+    /// Open the context's session, creating it if it does not exist.
     /// `launch` only has an effect when this call creates the session.
-    pub fn open(&self, ctx: &Context, launch: Launch) -> Result<bool> {
-        let unarchived = contexts::is_archived(ctx);
-        if unarchived {
+    ///
+    /// An archived context is unarchived first, and `on_unarchived` is
+    /// called before the session opens: opening may not return until the
+    /// user leaves the session, or at all.
+    pub fn open(&self, ctx: &Context, launch: Launch, on_unarchived: impl FnOnce()) -> Result<()> {
+        if contexts::is_archived(ctx) {
             contexts::unarchive_context(ctx)?;
+            on_unarchived();
         }
-        self.enter(ctx, launch)?;
-        Ok(unarchived)
+        self.enter(ctx, launch)
     }
 
     /// Create the context's session without attaching to it.
@@ -959,8 +961,9 @@ mod tests {
         archive_context(&ctx).unwrap();
         let mux = FakeMux::default();
 
-        let unarchived = Lifecycle::new(&env.cfg, &mux)
-            .open(&ctx, Launch::Resume)
+        let mut unarchived = false;
+        Lifecycle::new(&env.cfg, &mux)
+            .open(&ctx, Launch::Resume, || unarchived = true)
             .unwrap();
 
         assert!(unarchived);
@@ -1064,7 +1067,7 @@ mod tests {
         let mux = FakeMux::default();
 
         Lifecycle::new(&env.cfg, &mux)
-            .open(&renamed, Launch::Resume)
+            .open(&renamed, Launch::Resume, || {})
             .unwrap();
 
         assert_eq!(mux.opened(), ["first"]);
@@ -1126,7 +1129,7 @@ mod tests {
         let values = HashMap::from([("word".to_string(), "hi".to_string())]);
 
         Lifecycle::new(&env.cfg, &mux)
-            .open(&ctx, Launch::Fresh(&values))
+            .open(&ctx, Launch::Fresh(&values), || {})
             .unwrap();
 
         assert_eq!(
