@@ -38,6 +38,9 @@ pub struct Session {
     /// Variables set for every pane.
     pub env: Vec<(String, String)>,
     pub panes: Panes,
+    /// A directory for the files the multiplexer writes to run the
+    /// session. It need not exist yet.
+    pub scratch: PathBuf,
 }
 
 #[derive(Debug, thiserror::Error)]

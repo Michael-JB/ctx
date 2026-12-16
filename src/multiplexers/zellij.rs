@@ -1,4 +1,3 @@
-use std::io::Write;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -205,16 +204,10 @@ pub struct ZellijMultiplexer;
 
 fn write_layout_file(session: &Session) -> Result<String, MultiplexerError> {
     let to_mux_err = |err: std::io::Error| MultiplexerError(err.to_string());
-    let mut file = tempfile::Builder::new()
-        .prefix("ctx-")
-        .suffix(".kdl")
-        .disable_cleanup(true)
-        .tempfile()
-        .map_err(to_mux_err)?;
-    let layout = via_shell(&session.panes).map_err(to_mux_err)?;
-    file.write_all(render_layout(&layout, &session.cwd)?.as_bytes())
-        .map_err(to_mux_err)?;
-    Ok(file.path().to_string_lossy().into_owned())
+    let layout = via_shell(&session.panes, &session.scratch).map_err(to_mux_err)?;
+    let file = session.scratch.join("layout.kdl");
+    std::fs::write(&file, render_layout(&layout, &session.cwd)?).map_err(to_mux_err)?;
+    Ok(file.to_string_lossy().into_owned())
 }
 
 impl Multiplexer for ZellijMultiplexer {
@@ -309,6 +302,7 @@ mod tests {
             cwd: PathBuf::from("/w").join(key),
             env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
             panes: layout,
+            scratch: tempfile::tempdir().unwrap().keep(),
         }
     }
 

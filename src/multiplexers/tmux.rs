@@ -179,8 +179,8 @@ impl Multiplexer for TmuxMultiplexer {
 
     fn create(&self, session: &Session) -> Result<(), MultiplexerError> {
         if !self.exists(&session.key) {
-            let layout =
-                via_shell(&session.panes).map_err(|err| MultiplexerError(err.to_string()))?;
+            let layout = via_shell(&session.panes, &session.scratch)
+                .map_err(|err| MultiplexerError(err.to_string()))?;
             create_session(
                 &session_name(&session.key),
                 &session.cwd,
@@ -228,6 +228,7 @@ mod tests {
             cwd: PathBuf::from("/w").join(key),
             env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
             panes: layout,
+            scratch: tempfile::tempdir().unwrap().keep(),
         }
     }
 
