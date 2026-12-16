@@ -1617,8 +1617,7 @@ impl CtxTui {
     ) {
         if !self.mux.can_open_in_place() {
             if let Some(existing) = replace
-                && let Err(err) =
-                    teardown(&self.cfg, self.mux.as_ref(), &existing, Teardown::Delete)
+                && let Err(err) = Lifecycle::new(&self.cfg, self.mux.as_ref()).delete(&existing)
             {
                 self.alert(err.to_string());
                 return;
@@ -1635,8 +1634,9 @@ impl CtxTui {
         let exit_on_open = self.exit_on_open;
         self.workers += 1;
         spawn_worker(move || {
+            let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
             if let Some(existing) = replace
-                && let Err(err) = teardown(&cfg, mux.as_ref(), &existing, Teardown::Delete)
+                && let Err(err) = lifecycle.delete(&existing)
             {
                 let _ = tx.send(Event::Worker(WorkerDone {
                     reload: true,
@@ -1647,7 +1647,6 @@ impl CtxTui {
                 }));
                 return;
             }
-            let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
             let ctx = match lifecycle.create(&specs, &name, &refreshes) {
                 Err(err) => {
                     let _ = tx.send(Event::Worker(WorkerDone {
@@ -1892,10 +1891,12 @@ impl CtxTui {
                 spawn_worker(move || {
                     // Keep going past a failure so one bad context does not
                     // hold the rest back; report every failure together.
+                    let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
                     let failures: Vec<String> = stale
                         .iter()
                         .filter_map(|ctx| {
-                            teardown(&cfg, mux.as_ref(), ctx, Teardown::Archive)
+                            lifecycle
+                                .archive(ctx)
                                 .err()
                                 .map(|err| format!("{}: {err}", ctx.name))
                         })
@@ -1955,8 +1956,27 @@ impl CtxTui {
         let tx = self.tx.clone();
         self.workers += 1;
         spawn_worker(move || {
-            let staged = teardown(&cfg, mux.as_ref(), &ctx, mode).map(Vec::from_iter);
-            report_staged(&tx, staged);
+            let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
+            let done = match mode {
+                Teardown::Archive => lifecycle.archive(&ctx),
+                Teardown::Delete => lifecycle.begin_delete(&ctx).and_then(|deletion| {
+                    // The listings no longer show the context. Show that
+                    // now; deleting the files can take long.
+                    let _ = tx.send(Event::Worker(WorkerDone {
+                        reload: true,
+                        finish_busy: true,
+                        ..WorkerDone::default()
+                    }));
+                    lifecycle.finish_delete(deletion)
+                }),
+            };
+            let _ = tx.send(Event::Worker(WorkerDone {
+                reload: true,
+                finish_busy: true,
+                alert: done.err().map(|err| err.to_string()),
+                finished: true,
+                ..WorkerDone::default()
+            }));
         });
     }
 
@@ -2568,43 +2588,6 @@ impl CtxTui {
 enum Teardown {
     Archive,
     Delete,
-}
-
-/// Archive or delete a context and kill its session. A delete yields the
-/// renamed-away directory still to reclaim.
-fn teardown(
-    cfg: &Config,
-    mux: &dyn Multiplexer,
-    ctx: &Context,
-    mode: Teardown,
-) -> CtxResult<Option<PathBuf>> {
-    let removed = match mode {
-        Teardown::Archive => contexts::archive_context(ctx).map(|()| None),
-        Teardown::Delete => contexts::stage_removal(ctx).map(Some),
-    }?;
-    if mux.exists(ctx) {
-        if mux.is_current(ctx) {
-            // Killing our own session takes the TUI (and the client) down
-            // with it, so land the client elsewhere first.
-            switch_away(cfg, mux, ctx);
-        }
-        // Kill last: killing our own session ends the TUI, so nothing after
-        // the kill is guaranteed to run.
-        mux.kill(ctx)?;
-    }
-    Ok(removed)
-}
-
-/// Re-point the client at the most recent other running session.
-fn switch_away(cfg: &Config, mux: &dyn Multiplexer, ctx: &Context) {
-    for other in contexts::list_contexts(cfg) {
-        if other.name == ctx.name || !mux.exists(&other) {
-            continue;
-        }
-        if mux.open(&other, None).is_ok() {
-            return;
-        }
-    }
 }
 
 fn open_pr(checkout: &Checkout) -> Result<(), String> {

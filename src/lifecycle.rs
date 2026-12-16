@@ -1,5 +1,5 @@
 //! What ctx does with a context and its session: create, add repos, open,
-//! and find unsaved work. The CLI and the TUI both drive ctx through this module,
+//! archive, delete. The CLI and the TUI both drive ctx through this module,
 //! and it reaches the multiplexer only through the `Multiplexer` trait.
 
 use std::collections::HashMap;
@@ -74,6 +74,13 @@ pub fn unsaved_work(ctx: &Context) -> Result<Vec<Unsaved>> {
         }
     }
     Ok(unsaved)
+}
+
+/// A context whose deletion has begun: listings no longer show it, but its
+/// files and its session still exist.
+pub struct Deletion {
+    ctx: Context,
+    doomed: PathBuf,
 }
 
 pub struct Lifecycle<'a> {
@@ -153,6 +160,69 @@ impl<'a> Lifecycle<'a> {
     pub fn start(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<()> {
         self.mux.create(ctx, values)?;
         Ok(())
+    }
+
+    /// Archive the context and end its session.
+    pub fn archive(&self, ctx: &Context) -> Result<()> {
+        contexts::archive_context(ctx)?;
+        if self.mux.exists(ctx) {
+            if self.mux.is_current(ctx) {
+                self.switch_away(ctx);
+            }
+            // Kill last: killing our own session ends this process, so
+            // nothing after the kill is guaranteed to run.
+            self.mux.kill(ctx)?;
+        }
+        Ok(())
+    }
+
+    /// Take the context out of the listings. This is instant; deleting the
+    /// files is not, so it is `finish_delete`'s part.
+    pub fn begin_delete(&self, ctx: &Context) -> Result<Deletion> {
+        let doomed = contexts::stage_removal(ctx)?;
+        Ok(Deletion {
+            ctx: ctx.clone(),
+            doomed,
+        })
+    }
+
+    /// Delete the context, its files and its session.
+    pub fn delete(&self, ctx: &Context) -> Result<()> {
+        self.finish_delete(self.begin_delete(ctx)?)
+    }
+
+    /// Delete the context's files and end its session.
+    pub fn finish_delete(&self, deletion: Deletion) -> Result<()> {
+        let Deletion { ctx, doomed } = deletion;
+        let session = self.mux.exists(&ctx);
+        let own = session && self.mux.is_current(&ctx);
+        if session && !own {
+            // End the session first, so that nothing in it writes into the
+            // directory while it is deleted.
+            self.mux.kill(&ctx)?;
+        }
+        let deleted = contexts::finish_removal(&doomed);
+        if own {
+            self.switch_away(&ctx);
+            // Kill last: killing our own session ends this process, so
+            // nothing after the kill is guaranteed to run. Kill even if
+            // deleting the files failed; the startup sweep finishes that.
+            self.mux.kill(&ctx)?;
+        }
+        deleted
+    }
+
+    /// Move the client to the most recent other context that has a session.
+    /// Killing the session a client is attached to would close the client.
+    fn switch_away(&self, ctx: &Context) {
+        for other in contexts::list_contexts(self.cfg) {
+            if other.path == ctx.path || !self.mux.exists(&other) {
+                continue;
+            }
+            if self.mux.open(&other, None).is_ok() {
+                return;
+            }
+        }
     }
 
     fn check_specs(&self, specs: &[RepoSpec]) -> Result<()> {
@@ -804,6 +874,16 @@ mod tests {
         assert!(err.to_string().contains(".deleting"));
     }
 
+    /// A context with a session, and one more context with a session.
+    fn two_sessions() -> (TestEnv, FakeMux, Context, Context) {
+        let (env, _origin) = registered();
+        let one = create(&env, "origin", "one");
+        let two = create(&env, "origin", "two");
+        let mux = FakeMux::default();
+        mux.state().running = vec!["one".to_string(), "two".to_string()];
+        (env, mux, one, two)
+    }
+
     #[test]
     fn open_unarchives_an_archived_context() {
         let (env, _origin) = registered();
@@ -816,6 +896,69 @@ mod tests {
         assert!(unarchived);
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
         assert_eq!(mux.calls(), [Call::Open("feat".to_string())]);
+    }
+
+    #[test]
+    fn archive_ends_the_session() {
+        let (env, mux, one, _two) = two_sessions();
+
+        Lifecycle::new(&env.cfg, &mux).archive(&one).unwrap();
+
+        assert!(is_archived(&one));
+        assert_eq!(mux.calls(), [Call::Kill("one".to_string())]);
+    }
+
+    #[test]
+    fn archive_of_the_current_session_moves_the_client_first() {
+        let (env, mux, one, _two) = two_sessions();
+        mux.state().current = Some("one".to_string());
+
+        Lifecycle::new(&env.cfg, &mux).archive(&one).unwrap();
+
+        assert_eq!(
+            mux.calls(),
+            [Call::Open("two".to_string()), Call::Kill("one".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_failed_archive_keeps_the_session() {
+        let (env, mux, one, _two) = two_sessions();
+        archive_context(&one).unwrap();
+
+        let err = Lifecycle::new(&env.cfg, &mux).archive(&one);
+
+        assert!(err.is_err());
+        assert!(mux.calls().is_empty());
+    }
+
+    #[test]
+    fn delete_removes_the_files_and_ends_the_session() {
+        let (env, mux, one, two) = two_sessions();
+
+        Lifecycle::new(&env.cfg, &mux).delete(&one).unwrap();
+
+        assert!(!one.path.exists());
+        assert_eq!(list_contexts(&env.cfg).len(), 1);
+        assert_eq!(mux.calls(), [Call::Kill("one".to_string())]);
+        assert!(two.path.exists());
+    }
+
+    #[test]
+    fn delete_of_the_current_session_kills_it_last() {
+        let (env, mux, one, _two) = two_sessions();
+        mux.state().current = Some("one".to_string());
+        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+
+        let deletion = lifecycle.begin_delete(&one).unwrap();
+        assert!(mux.calls().is_empty());
+        assert!(find_any(&env.cfg, "one").is_err());
+        lifecycle.finish_delete(deletion).unwrap();
+
+        assert_eq!(
+            mux.calls(),
+            [Call::Open("two".to_string()), Call::Kill("one".to_string())]
+        );
     }
 
     #[test]

@@ -391,22 +391,14 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
             ));
         }
     }
+    let lifecycle = deps.lifecycle();
     // If this fails, the context is unchanged and keeps its session.
-    let doomed = contexts::stage_removal(&ctx)?;
-    // Kill last: killing our own session takes this process down with it,
-    // so nothing after the kill is guaranteed to run. Kill even when the
-    // deletion (or the echo, e.g. a broken pipe) fails half-way; the
-    // startup sweep finishes the deletion.
-    let removed = contexts::finish_removal(&doomed);
-    let echoed = match &removed {
-        Ok(()) => writeln!(io.out, "removed {}", ctx.name),
-        Err(_) => Ok(()),
-    };
-    if deps.mux.exists(&ctx) {
-        deps.mux.kill(&ctx)?;
-    }
+    let deletion = lifecycle.begin_delete(&ctx)?;
+    // Finish even when the echo fails, e.g. on a broken pipe.
+    let echoed = writeln!(io.out, "removed {}", ctx.name);
+    lifecycle.finish_delete(deletion)?;
     echoed?;
-    removed
+    Ok(())
 }
 
 fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Result<i32> {
@@ -437,10 +429,7 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
 /// Archive one context, reporting problems as errors instead of proceeding.
 fn archive_one(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_context(&deps.cfg, name)?;
-    contexts::archive_context(&ctx)?;
-    if deps.mux.exists(&ctx) {
-        deps.mux.kill(&ctx)?;
-    }
+    deps.lifecycle().archive(&ctx)?;
     writeln!(io.out, "archived {}", ctx.name)?;
     Ok(())
 }
