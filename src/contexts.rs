@@ -7,10 +7,6 @@ use crate::errors::{CtxError, Result, msg};
 use crate::git::{git_quiet, new_command};
 use crate::repos;
 
-// Keeps the `ctx--<repo>--<name>` shape for scratch contexts, so a session
-// list reads the same for every context.
-const SCRATCH_LABEL: &str = "scratch";
-
 // Repo names keep to the forges' alphabet, which has no `@`, so no repo
 // can share the directory.
 const SCRATCH_DIR: &str = "@scratch";
@@ -28,10 +24,6 @@ pub struct Context {
 }
 
 impl Context {
-    pub fn session_repo(&self) -> &str {
-        self.repo.as_deref().unwrap_or(SCRATCH_LABEL)
-    }
-
     pub fn qualified(&self) -> String {
         match &self.repo {
             Some(repo) => format!("{repo}/{}", self.name),
