@@ -10,22 +10,62 @@ use std::time::{Duration, Instant};
 
 use crate::proc::new_command;
 
+/// The most urgent fact about a pull request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrState {
+    Merged,
+    Closed,
+    Conflicts,
+    Failing,
+    Draft,
+    Pending,
+    Ready,
+}
+
+impl PrState {
+    pub const ALL: [PrState; 7] = [
+        PrState::Merged,
+        PrState::Closed,
+        PrState::Conflicts,
+        PrState::Failing,
+        PrState::Draft,
+        PrState::Pending,
+        PrState::Ready,
+    ];
+
+    /// The state as a status word.
+    pub fn word(self) -> &'static str {
+        match self {
+            PrState::Merged => "merged",
+            PrState::Closed => "closed",
+            PrState::Conflicts => "conflicts",
+            PrState::Failing => "failing",
+            PrState::Draft => "draft",
+            PrState::Pending => "pending",
+            PrState::Ready => "ready",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<PrState> {
+        Self::ALL.into_iter().find(|state| state.word() == word)
+    }
+}
+
 pub trait Forge: Sync {
     /// Open the pull request of the branch checked out in `dir` in the
     /// browser.
     fn open_pr(&self, dir: &Path) -> Result<(), String>;
 
-    /// The most urgent fact about the latest pull request of `branch`:
-    /// merged, closed, conflicts, failing, draft, pending or ready. None
-    /// without a pull request, when asking takes longer than `timeout`,
-    /// and for a forge whose status ctx cannot read.
+    /// The state of the latest pull request of `branch`. None without a
+    /// pull request, when asking takes longer than `timeout`, and for a
+    /// forge whose status ctx cannot read.
     fn pr_status(
         &self,
         _dir: &Path,
         _remote_url: &str,
         _branch: &str,
         _timeout: Duration,
-    ) -> Option<String> {
+    ) -> Option<PrState> {
         None
     }
 }
@@ -38,7 +78,7 @@ pub fn open_pr(dir: &Path) -> Result<(), String> {
 }
 
 /// `Forge::pr_status` for the checkout in `dir` and its current branch.
-pub fn pr_status(dir: &Path, timeout: Duration) -> Option<String> {
+pub fn pr_status(dir: &Path, timeout: Duration) -> Option<PrState> {
     // One budget for the three calls.
     let deadline = Instant::now() + timeout;
     let left = || deadline.saturating_duration_since(Instant::now());
@@ -168,7 +208,7 @@ mod tests {
 
         let status = of(url).pr_status(dir.path(), url, "main", TIMEOUT);
 
-        assert_eq!(status.as_deref(), Some("failing"));
+        assert_eq!(status, Some(PrState::Failing));
         let call = std::fs::read_to_string(log).unwrap();
         assert!(call.contains("owner=jane") && call.contains("branch=main"));
     }
