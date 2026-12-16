@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::Forge;
+use super::{Forge, PrState};
 use crate::proc::{first_line, new_command};
 
 pub struct GitHub;
@@ -17,7 +17,7 @@ impl Forge for GitHub {
         remote_url: &str,
         branch: &str,
         timeout: Duration,
-    ) -> Option<String> {
+    ) -> Option<PrState> {
         let (owner, repo) = owner_and_repo(remote_url)?;
         let mut cmd = new_command("gh");
         cmd.current_dir(dir).args([
@@ -72,25 +72,26 @@ const GITHUB_JQ: &str = ".data.repository.pullRequests.nodes[0]\
  | join(\" \") end";
 
 /// Collapse '<state> <draft> <mergeable> <ci>' into the most urgent fact.
-fn github_state(raw: &str) -> Option<String> {
+fn github_state(raw: &str) -> Option<PrState> {
     let parts: Vec<&str> = raw.split_whitespace().collect();
     let [state, draft, mergeable, ci] = parts.as_slice() else {
         return None;
     };
-    let fact = if *state == "merged" || *state == "closed" {
-        state
+    Some(if *state == "merged" {
+        PrState::Merged
+    } else if *state == "closed" {
+        PrState::Closed
     } else if *mergeable == "conflicting" {
-        "conflicts"
+        PrState::Conflicts
     } else if *ci == "failure" || *ci == "error" {
-        "failing"
+        PrState::Failing
     } else if *draft == "true" {
-        "draft"
+        PrState::Draft
     } else if *ci == "pending" || *ci == "expected" {
-        "pending"
+        PrState::Pending
     } else {
-        "ready"
-    };
-    Some(fact.to_string())
+        PrState::Ready
+    })
 }
 
 #[cfg(test)]
@@ -100,18 +101,18 @@ mod tests {
     #[test]
     fn github_state_collapses_to_the_most_urgent_fact() {
         for (raw, state) in [
-            ("merged false mergeable none", Some("merged")),
-            ("closed false conflicting failure", Some("closed")),
-            ("open false conflicting success", Some("conflicts")),
-            ("open true mergeable failure", Some("failing")),
-            ("open false mergeable error", Some("failing")),
-            ("open true mergeable success", Some("draft")),
-            ("open false mergeable pending", Some("pending")),
-            ("open false unknown success", Some("ready")),
-            ("open false mergeable none", Some("ready")),
+            ("merged false mergeable none", Some(PrState::Merged)),
+            ("closed false conflicting failure", Some(PrState::Closed)),
+            ("open false conflicting success", Some(PrState::Conflicts)),
+            ("open true mergeable failure", Some(PrState::Failing)),
+            ("open false mergeable error", Some(PrState::Failing)),
+            ("open true mergeable success", Some(PrState::Draft)),
+            ("open false mergeable pending", Some(PrState::Pending)),
+            ("open false unknown success", Some(PrState::Ready)),
+            ("open false mergeable none", Some(PrState::Ready)),
             ("garbage", None),
         ] {
-            assert_eq!(github_state(raw).as_deref(), state, "raw: {raw}");
+            assert_eq!(github_state(raw), state, "raw: {raw}");
         }
     }
 

@@ -254,8 +254,8 @@ mod tests {
         let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
 
         assert_eq!(
-            forge::pr_status(&ctx.checkouts[0].path, TIMEOUT).as_deref(),
-            Some("failing")
+            forge::pr_status(&ctx.checkouts[0].path, TIMEOUT),
+            Some(forge::PrState::Failing)
         );
     }
 
@@ -624,5 +624,12 @@ mod tests {
         set_agent_status(dir.path(), Some("idle"));
 
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn every_pr_state_has_a_colour() {
+        for state in forge::PrState::ALL {
+            assert!(cell_style(state.word()).is_some(), "{state:?}");
+        }
     }
 }
