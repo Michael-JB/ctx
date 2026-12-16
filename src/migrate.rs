@@ -2,7 +2,8 @@
 //! `<root>/<repo>/<name>`, to the current layout, where a context is a
 //! directory at `<root>/<name>` that contains its clones. Then moves
 //! archived contexts from the old archive directory into the contexts
-//! directory, where archived contexts now stay.
+//! directory, where archived contexts now stay. Then stores the name of
+//! every context that does not store it yet.
 //!
 //! XXX: Remove in 4.0.
 
@@ -72,12 +73,44 @@ fn legacy(root: &Path) -> Vec<(PathBuf, Vec<PathBuf>)> {
         .collect()
 }
 
-/// Whether old-layout contexts or an interrupted migration remain.
+/// Whether `migrate` has anything left to do.
 pub fn pending(cfg: &Config) -> bool {
     [&cfg.contexts_dir, &cfg.legacy_archive_dir]
         .into_iter()
         .any(|root| !legacy(root).is_empty() || root.join(STAGE_DIR).is_dir())
         || !archived_elsewhere(cfg).is_empty()
+        || !unnamed(cfg).is_empty()
+}
+
+/// The contexts that do not store their name yet.
+fn unnamed(cfg: &Config) -> Vec<PathBuf> {
+    dirs(&cfg.contexts_dir)
+        .into_iter()
+        .filter(|dir| contexts::meta_dir(dir).is_dir())
+        .filter(|dir| !contexts::name_file(dir).is_file())
+        .filter(|dir| !name(dir).ends_with(contexts::DELETING_SUFFIX))
+        .collect()
+}
+
+/// Store the directory's name as the name of every context that has none.
+/// This step completes a context's migration.
+fn name_contexts(cfg: &Config, outcome: &mut Outcome) -> Result<()> {
+    for dir in unnamed(cfg) {
+        let context = name(&dir);
+        if contexts::find_any(cfg, &context).is_ok() {
+            outcome.failed.push(format!(
+                "{context}: not migrated because the name is used; rename the directory '{}', then run `ctx migrate` again",
+                dir.display()
+            ));
+            continue;
+        }
+        std::fs::write(contexts::name_file(&dir), &context)?;
+        if let Some(ctx) = contexts::containing(&dir) {
+            crate::envfile::write(cfg, &ctx)?;
+        }
+        outcome.migrated.push(context);
+    }
+    Ok(())
 }
 
 /// The contexts still in the old archive directory.
@@ -109,9 +142,6 @@ fn move_archived(cfg: &Config, outcome: &mut Outcome) -> Result<()> {
         let marker = contexts::meta_dir(&dest).join("archived");
         if !marker.exists() {
             std::fs::File::create(marker)?;
-        }
-        if !outcome.migrated.contains(&context) {
-            outcome.migrated.push(context);
         }
     }
     let _ = std::fs::remove_dir(&cfg.legacy_archive_dir);
@@ -161,7 +191,7 @@ fn migrate_root(cfg: &Config, root: &Path, outcome: &mut Outcome) -> Result<()> 
             // archived contexts. That path was the clone and is now the context.
             crate::builtins::directory_moved(
                 &cfg.contexts_dir.join(&repo).join(&context),
-                &contexts::context_path(cfg, &context),
+                &cfg.contexts_dir.join(&context),
             );
         }
         // If a context was not migrated, keep the repo directory in place so
@@ -189,10 +219,6 @@ fn migrate_root(cfg: &Config, root: &Path, outcome: &mut Outcome) -> Result<()> 
             continue;
         }
         std::fs::rename(&staged, &dest)?;
-        if let Some(ctx) = contexts::containing(&dest) {
-            crate::envfile::write(cfg, &ctx)?;
-        }
-        outcome.migrated.push(context);
     }
     let _ = std::fs::remove_dir(&stage_dir);
     Ok(())
@@ -205,6 +231,7 @@ pub fn migrate(cfg: &Config) -> Result<Outcome> {
         migrate_root(cfg, root, &mut outcome)?;
     }
     move_archived(cfg, &mut outcome)?;
+    name_contexts(cfg, &mut outcome)?;
     Ok(outcome)
 }
 
@@ -306,6 +333,44 @@ mod tests {
         let ctx = contexts::find_context(&env.cfg, "pad").unwrap();
         assert!(ctx.checkouts.is_empty());
         assert!(ctx.path.join("notes.txt").exists());
+    }
+
+    #[test]
+    fn an_archived_context_renamed_after_a_clash_takes_the_new_name() {
+        let env = registered();
+        legacy_context(&env, &env.cfg.contexts_dir, "feat");
+        let old = legacy_context(&env, &env.cfg.legacy_archive_dir, "feat");
+        std::fs::write(old.join(".git").join("ctx-archived"), "").unwrap();
+
+        let outcome = migrate(&env.cfg).unwrap();
+        assert_eq!(outcome.migrated, ["feat"]);
+        assert_eq!(outcome.failed.len(), 1, "{:?}", outcome.failed);
+        std::fs::rename(
+            env.cfg.legacy_archive_dir.join("feat"),
+            env.cfg.legacy_archive_dir.join("feat-old"),
+        )
+        .unwrap();
+        let outcome = migrate(&env.cfg).unwrap();
+
+        assert_eq!(outcome.migrated, ["feat-old"]);
+        assert!(contexts::find_context(&env.cfg, "feat").is_ok());
+        assert!(contexts::find_archived(&env.cfg, "feat-old").is_ok());
+        assert!(!pending(&env.cfg));
+    }
+
+    #[test]
+    fn a_context_without_a_stored_name_gets_its_directory_name() {
+        let env = registered();
+        let dir = env.cfg.contexts_dir.join("feat");
+        std::fs::create_dir_all(contexts::meta_dir(&dir)).unwrap();
+        assert!(contexts::find_context(&env.cfg, "feat").is_err());
+        assert!(pending(&env.cfg));
+
+        let outcome = migrate(&env.cfg).unwrap();
+
+        assert_eq!(outcome.migrated, ["feat"]);
+        assert_eq!(contexts::find_context(&env.cfg, "feat").unwrap().path, dir);
+        assert!(!pending(&env.cfg));
     }
 
     #[test]

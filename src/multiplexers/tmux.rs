@@ -10,7 +10,8 @@ use crate::multiplexer::{Multiplexer, MultiplexerError, env_truthy};
 use crate::shellrun::via_shell;
 
 fn session_name(ctx: &Context) -> String {
-    let raw = format!("ctx--{}", ctx.name);
+    // Named after the directory, so that a rename leaves the session alone.
+    let raw = format!("ctx--{}", ctx.dir_name());
     // tmux forbids '.' and ':' in session names.
     raw.replace(['.', ':'], "-")
 }
@@ -227,10 +228,10 @@ mod tests {
     fn ctx(repo: &str, name: &str) -> Context {
         Context {
             name: name.to_string(),
-            path: PathBuf::from("/w"),
+            path: PathBuf::from("/w").join(name),
             checkouts: vec![crate::contexts::Checkout {
                 repo: repo.to_string(),
-                path: PathBuf::from("/w").join(repo),
+                path: PathBuf::from("/w").join(name).join(repo),
             }],
         }
     }
@@ -262,6 +263,14 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn a_session_is_named_after_the_directory_not_the_context() {
+        let mut renamed = ctx("repo", "first");
+        renamed.name = "second".to_string();
+
+        assert_eq!(session_name(&renamed), "ctx--first");
     }
 
     #[test]
@@ -311,7 +320,7 @@ mod tests {
         assert_eq!(launcher[0], "sh");
         let script = std::fs::read_to_string(&launcher[1]).unwrap();
         assert!(script.contains("exec sh -c 'ctx builtin claude trust; "));
-        assert!(script.contains(" exec claude hi --add-dir /w/repo' <&9 9<&-"));
+        assert!(script.contains(" exec claude hi --add-dir /w/a/repo' <&9 9<&-"));
     }
 
     #[test]
@@ -328,7 +337,7 @@ mod tests {
             .find(|call| call[0] == "new-session")
             .expect("session created");
         let flag = new_session.iter().position(|arg| arg == "-e").unwrap();
-        assert_eq!(new_session[flag + 1], "CTX_ENV=/w/.ctx/env.sh");
+        assert_eq!(new_session[flag + 1], "CTX_ENV=/w/a/.ctx/env.sh");
     }
 
     #[test]

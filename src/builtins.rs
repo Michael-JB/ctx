@@ -55,6 +55,8 @@ pub const PANE_BUILTINS: &[&str] = &["claude"];
 
 /// Builtins store per-directory state outside the directory, keyed by its
 /// path. Move that state after the directory moved from `from` to `to`.
+///
+/// XXX: Remove in 4.0, with the migration. Nothing else moves a directory.
 pub fn directory_moved(from: &Path, to: &Path) {
     crate::claude_transcripts::relocate(from, to);
 }

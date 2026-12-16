@@ -8,7 +8,7 @@ use crate::errors::{CtxError, Result, msg};
 use crate::git::{carry_env, new_command};
 use crate::repos;
 
-// A directory containing this is a context. ctx stores its state here.
+// ctx stores a context's state here.
 const META_DIR: &str = ".ctx";
 
 /// A full clone of a registered repo, inside a context.
@@ -27,6 +27,12 @@ pub struct Context {
 }
 
 impl Context {
+    /// The name of the context's directory. It is the name the context was
+    /// created with, and a rename does not change it.
+    pub fn dir_name(&self) -> String {
+        dir_name(&self.path)
+    }
+
     /// The rows a listing shows for this context: one per checkout, or one
     /// row without a checkout if the context has none.
     pub fn rows(&self) -> Vec<Option<&Checkout>> {
@@ -51,22 +57,18 @@ impl Context {
 // context. `sweep_deleting` finishes such leftovers.
 pub(crate) const DELETING_SUFFIX: &str = ".deleting";
 
-pub fn context_path(cfg: &Config, name: &str) -> PathBuf {
-    cfg.contexts_dir.join(name)
-}
-
 pub fn meta_dir(root: &Path) -> PathBuf {
     root.join(META_DIR)
 }
 
 /// The root directory of the context that contains `from`, if any.
 pub fn find_root(from: &Path) -> Option<&Path> {
-    from.ancestors().find(|dir| meta_dir(dir).is_dir())
+    from.ancestors().find(|dir| stored_name(dir).is_some())
 }
 
 /// The context that contains `from`, if any.
 pub fn containing(from: &Path) -> Option<Context> {
-    find_root(from).map(load)
+    find_root(from).and_then(load)
 }
 
 fn mtime(path: &Path) -> Option<SystemTime> {
@@ -152,8 +154,14 @@ fn dir_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// The context at `path`, with the clones found in it, sorted by repo.
-fn load(path: &Path) -> Context {
+/// The context at `path`, if the directory is one.
+fn load(path: &Path) -> Option<Context> {
+    stored_name(path).map(|name| read(path, name))
+}
+
+/// The context called `name` at `path`, with the clones found in it,
+/// sorted by repo.
+fn read(path: &Path, name: String) -> Context {
     let checkouts = sorted_dirs(path)
         .into_iter()
         .filter(|dir| is_clone(dir))
@@ -163,10 +171,21 @@ fn load(path: &Path) -> Context {
         })
         .collect();
     Context {
-        name: dir_name(path),
+        name,
         path: path.to_path_buf(),
         checkouts,
     }
+}
+
+/// Holds the context's name. A directory is a context when it has one.
+pub(crate) fn name_file(path: &Path) -> PathBuf {
+    meta_dir(path).join("name")
+}
+
+fn stored_name(path: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(name_file(path)).ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 /// The live or the archived contexts directly under `root`, sorted by
@@ -174,8 +193,8 @@ fn load(path: &Path) -> Context {
 fn scan(root: &Path, archived: bool, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
     let mut keyed: Vec<(Option<SystemTime>, Context)> = sorted_dirs(root)
         .into_iter()
-        .filter(|dir| meta_dir(dir).is_dir() && !dir_name(dir).ends_with(DELETING_SUFFIX))
-        .map(|dir| load(&dir))
+        .filter(|dir| !dir_name(dir).ends_with(DELETING_SUFFIX))
+        .filter_map(|dir| load(&dir))
         .filter(|ctx| is_archived(ctx) == archived)
         .map(|ctx| (recency(&ctx), ctx))
         .collect();
@@ -236,6 +255,19 @@ fn check_name_free(cfg: &Config, name: &str, exclude: Option<&Path>) -> Result<(
     if taken(list_archived(cfg)) {
         return msg(format!(
             "context name '{name}' is already used by an archived context"
+        ));
+    }
+    // A renamed context keeps its directory and branches, which carry its
+    // first name. Another context with that name would share both.
+    let mut all = list_contexts(cfg);
+    all.extend(list_archived(cfg));
+    let holder = all
+        .iter()
+        .find(|ctx| same_name(&dir_name(&ctx.path), name) && Some(ctx.path.as_path()) != exclude);
+    if let Some(holder) = holder {
+        return msg(format!(
+            "'{name}' is the directory of context '{}'",
+            holder.name
         ));
     }
     Ok(())
@@ -321,10 +353,11 @@ pub fn random_name(cfg: &Config) -> Result<String> {
 fn random_name_from(cfg: &Config, adjectives: &[&str], animals: &[&str]) -> Result<String> {
     use rand::RngExt;
 
+    // The names that `check_name_free` refuses.
     let taken: std::collections::HashSet<String> = list_contexts(cfg)
         .into_iter()
         .chain(list_archived(cfg))
-        .map(|ctx| ctx.name)
+        .flat_map(|ctx| [dir_name(&ctx.path), ctx.name])
         .collect();
     let free: Vec<String> = adjectives
         .iter()
@@ -438,7 +471,7 @@ pub fn create(
 ) -> Result<Context> {
     check_specs(cfg, specs)?;
     let (name, branch) = check_new_name(cfg, name, None)?;
-    let path = context_path(cfg, &name);
+    let path = cfg.contexts_dir.join(&name);
     std::fs::create_dir_all(&cfg.contexts_dir)?;
     // If the path exists already, fail. Do not reuse it, and do not delete
     // it on failure.
@@ -452,6 +485,7 @@ pub fn create(
     }
     let fill = || -> Result<()> {
         std::fs::create_dir(meta_dir(&path))?;
+        std::fs::write(name_file(&path), &name)?;
         clone_all(cfg, &path, &branch, specs, refreshes)
     };
     if let Err(err) = fill() {
@@ -459,7 +493,7 @@ pub fn create(
         let _ = std::fs::remove_dir_all(&path);
         return Err(err);
     }
-    let ctx = load(&path);
+    let ctx = read(&path, name);
     crate::envfile::write(cfg, &ctx)?;
     touch(&ctx);
     Ok(ctx)
@@ -479,17 +513,18 @@ pub fn add_checkouts(
             return msg(format!("'{}' already has '{}'", ctx.name, spec.repo));
         }
     }
-    // A renamed context keeps its old branch name, so read the branch from
-    // an existing checkout instead of deriving it from the context's name.
+    // A renamed context keeps its first branch name, so read the branch
+    // from an existing checkout. Without one, derive it from the directory,
+    // which carries the first name too.
     let branch = ctx
         .checkouts
         .iter()
         .map(|checkout| checkout::current_branch(&checkout.path))
         .find(|branch| !branch.is_empty())
-        .unwrap_or_else(|| branch_for(cfg, &ctx.name));
+        .unwrap_or_else(|| branch_for(cfg, &dir_name(&ctx.path)));
     // A failed clone removes its own directory. Successful clones are kept.
     let cloned = clone_all(cfg, &ctx.path, &branch, specs, refreshes);
-    let grown = load(&ctx.path);
+    let grown = read(&ctx.path, ctx.name.clone());
     crate::envfile::write(cfg, &grown)?;
     // Include the clones that succeeded even if another clone failed.
     let added: Vec<PathBuf> = specs
@@ -548,15 +583,12 @@ pub fn rename_context(cfg: &Config, ctx: &Context, name: &str) -> Result<Context
         return msg(format!("'{}' already has that name", ctx.name));
     }
     let (name, _) = check_new_name(cfg, name, Some(&ctx.path))?;
-    // Same parent directory, so a plain rename; it must not replace a
-    // directory already there, as renaming onto an empty one would.
-    let dest = ctx.path.with_file_name(&name);
-    if dest.exists() {
-        return msg(format!("'{}' already exists", dest.display()));
-    }
-    std::fs::rename(&ctx.path, &dest)?;
-    crate::builtins::directory_moved(&ctx.path, &dest);
-    Ok(load(&dest))
+    // Written beside the file and renamed over it, so that a crash cannot
+    // leave the context without a name.
+    let staged = name_file(&ctx.path).with_extension("new");
+    std::fs::write(&staged, &name)?;
+    std::fs::rename(&staged, name_file(&ctx.path))?;
+    Ok(read(&ctx.path, name))
 }
 
 /// Take a context off its name with one rename; the returned corpse is
@@ -636,7 +668,6 @@ pub fn prune_archive(cfg: &Config, now: SystemTime) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::claude_transcripts::{project_key, resolved};
     use crate::testutil::{TestEnv, commit_file, commit_lfs_file, git, lfs_available, test_env};
 
     fn registered() -> (TestEnv, PathBuf) {
@@ -734,7 +765,8 @@ mod tests {
         let ctx = create(env, repo, "legacy-stand-in");
         let path = ctx.path.with_file_name(name);
         std::fs::rename(&ctx.path, &path).unwrap();
-        load(&path)
+        std::fs::write(name_file(&path), name).unwrap();
+        read(&path, name.to_string())
     }
 
     #[test]
@@ -768,9 +800,10 @@ mod tests {
         let err = create_context(&env.cfg, "origin", "two-words", None).expect_err("must reject");
 
         assert!(err.to_string().contains("is already used"));
-        // Renaming to the same words slugs the directory.
+        // Renaming to the same words stores the slug.
         let renamed = rename_context(&env.cfg, &legacy, "two words").unwrap();
-        assert_eq!(renamed.path, legacy.path.with_file_name("two-words"));
+        assert_eq!(renamed.name, "two-words");
+        assert_eq!(renamed.path, legacy.path);
     }
 
     #[test]
@@ -815,7 +848,7 @@ mod tests {
     #[test]
     fn create_refuses_a_directory_in_the_way() {
         let (env, _origin) = registered();
-        let path = context_path(&env.cfg, "feat");
+        let path = env.cfg.contexts_dir.join("feat");
         std::fs::create_dir_all(&path).unwrap();
         std::fs::write(path.join("keep.txt"), "x\n").unwrap();
 
@@ -824,6 +857,52 @@ mod tests {
         assert!(err.to_string().contains("already exists"));
         assert!(path.join("keep.txt").exists());
         assert!(!meta_dir(&path).exists());
+    }
+
+    #[test]
+    fn a_generated_name_avoids_the_first_name_of_a_renamed_context() {
+        let (env, _origin) = registered();
+        let first = create(&env, "origin", "holy-tiger");
+        rename_context(&env.cfg, &first, "better").unwrap();
+
+        let err = random_name_from(&env.cfg, &["holy"], &["tiger"]).expect_err("none is free");
+
+        assert!(!err.to_string().is_empty());
+    }
+
+    #[test]
+    fn a_renamed_context_without_repos_gets_the_branch_of_its_first_name() {
+        let (env, _origin) = registered();
+        let empty = super::create(&env.cfg, &[], "feat", &Refreshes::new()).unwrap();
+        let renamed = rename_context(&env.cfg, &empty, "better").unwrap();
+        let spec = RepoSpec {
+            repo: "origin".to_string(),
+            base: None,
+        };
+
+        let grown = add_checkouts(&env.cfg, &renamed, &[spec], &Refreshes::new()).unwrap();
+
+        assert_eq!(checkout::current_branch(co(&grown)), "feat");
+    }
+
+    #[test]
+    fn the_first_name_of_a_renamed_context_stays_taken() {
+        let (env, _origin) = registered();
+        let first = create(&env, "origin", "feat");
+        let other = create(&env, "origin", "other");
+        let renamed = rename_context(&env.cfg, &first, "better").unwrap();
+
+        let created = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
+        let moved = rename_context(&env.cfg, &other, "feat").expect_err("must reject");
+
+        for err in [created, moved] {
+            assert_eq!(
+                err.to_string(),
+                "'feat' is the directory of context 'better'"
+            );
+        }
+        // The context itself can take its first name back.
+        assert_eq!(rename_context(&env.cfg, &renamed, "feat").unwrap(), first);
     }
 
     #[test]
@@ -915,7 +994,7 @@ mod tests {
             .expect_err("a failed refresh must fail the create");
 
         assert_eq!(err.to_string(), "boom");
-        assert!(!context_path(&env.cfg, "feat").exists());
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
     }
 
     #[test]
@@ -1091,7 +1170,7 @@ mod tests {
         .expect_err("must reject");
 
         assert!(err.to_string().contains("branch 'nope' not found"));
-        assert!(!context_path(&env.cfg, "feat").exists());
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
     }
 
     #[test]
@@ -1162,7 +1241,7 @@ mod tests {
                 .expect_err("must reject");
             assert!(err.to_string().contains("neither part empty"), "{spec}");
         }
-        assert!(!context_path(&env.cfg, "feat").exists());
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
     }
 
     #[test]
@@ -1178,13 +1257,13 @@ mod tests {
         .expect_err("must reject");
 
         assert!(err.to_string().contains("'origin' is given twice"));
-        assert!(!context_path(&env.cfg, "feat").exists());
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
     }
 
     #[test]
     fn create_refuses_a_file_in_the_way() {
         let env = test_env();
-        let path = context_path(&env.cfg, "pad");
+        let path = env.cfg.contexts_dir.join("pad");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "keep").unwrap();
 
@@ -1197,7 +1276,7 @@ mod tests {
     #[test]
     fn create_refuses_a_symlink_in_the_way() {
         let env = test_env();
-        let path = context_path(&env.cfg, "pad");
+        let path = env.cfg.contexts_dir.join("pad");
         let target = env.root().join("elsewhere");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1475,16 +1554,17 @@ mod tests {
     }
 
     #[test]
-    fn rename_moves_the_directory_and_keeps_the_branch() {
+    fn rename_keeps_the_directory_and_the_branch() {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "feat");
 
         let renamed = rename_context(&env.cfg, &ctx, "better").unwrap();
 
-        assert_eq!(renamed.path, env.cfg.contexts_dir.join("better"));
+        assert_eq!(renamed.name, "better");
+        assert_eq!(renamed.path, ctx.path);
         assert_eq!(checkout::current_branch(co(&renamed)), "feat");
-        assert!(!ctx.path.exists());
         assert_eq!(list_contexts(&env.cfg), vec![renamed]);
+        assert!(find_context(&env.cfg, "feat").is_err());
     }
 
     #[test]
@@ -1495,7 +1575,7 @@ mod tests {
 
         let renamed = rename_context(&env.cfg, &archived, "better").unwrap();
 
-        assert_eq!(renamed.path, env.cfg.contexts_dir.join("better"));
+        assert_eq!(renamed.name, "better");
         assert_eq!(list_archived(&env.cfg), vec![renamed]);
         assert_eq!(list_contexts(&env.cfg), vec![]);
     }
@@ -1537,60 +1617,6 @@ mod tests {
             rename_context(&env.cfg, &ctx, name).expect_err("must reject");
         }
         assert_eq!(list_contexts(&env.cfg), vec![ctx]);
-    }
-
-    #[test]
-    fn rename_carries_the_agent_state_along() {
-        // Claude Code keeps a checkout's transcripts under a directory named
-        // after its path; a rename must move it or `--continue` finds nothing.
-        let (env, _origin) = registered();
-        let claude_dir = env.root().join("claude");
-        let _config_dir =
-            crate::testutil::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());
-        let ctx = create(&env, "origin", "feat");
-        let projects = claude_dir.join("projects");
-        let old = projects.join(project_key(&resolved(&ctx.path)));
-        std::fs::create_dir_all(&old).unwrap();
-        std::fs::write(old.join("s.jsonl"), "{}\n").unwrap();
-
-        let renamed = rename_context(&env.cfg, &ctx, "better").unwrap();
-
-        let new = projects.join(project_key(&resolved(&renamed.path)));
-        assert!(new.join("s.jsonl").exists());
-        assert!(!old.exists());
-    }
-
-    #[test]
-    fn rename_of_an_archived_context_relocates_by_its_live_path() {
-        let (env, _origin) = registered();
-        let claude_dir = env.root().join("claude");
-        let _config_dir =
-            crate::testutil::push_env("CLAUDE_CONFIG_DIR", &claude_dir.to_string_lossy());
-        let live = create(&env, "origin", "feat");
-        let archived = live.clone();
-        archive_context(&archived).unwrap();
-        let projects = claude_dir.join("projects");
-        let old = projects.join(project_key(&resolved(&live.path)));
-        std::fs::create_dir_all(&old).unwrap();
-
-        rename_context(&env.cfg, &archived, "better").unwrap();
-
-        let restored = context_path(&env.cfg, "better");
-        assert!(projects.join(project_key(&resolved(&restored))).is_dir());
-        assert!(!old.exists());
-    }
-
-    #[test]
-    fn rename_refuses_to_replace_a_directory_in_the_way() {
-        let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
-        let squatter = ctx.path.with_file_name("better");
-        std::fs::create_dir(&squatter).unwrap();
-
-        let err = rename_context(&env.cfg, &ctx, "better").expect_err("must reject");
-
-        assert!(err.to_string().contains("already exists"));
-        assert!(ctx.path.exists());
     }
 
     #[test]
