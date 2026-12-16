@@ -40,7 +40,7 @@ trait Source: Sync {
 fn source(builtin: StatusBuiltin) -> &'static dyn Source {
     match builtin {
         StatusBuiltin::Agent => &agent::Agent,
-        StatusBuiltin::GitHub => &pr::GitHub,
+        StatusBuiltin::Pr => &pr::Pr,
     }
 }
 
@@ -266,7 +266,7 @@ mod tests {
     }
 
     #[test]
-    fn github_status_combines_the_query_fields() {
+    fn pr_status_combines_the_query_fields() {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "echo 'OPEN false MERGEABLE FAILURE'");
 
@@ -277,7 +277,7 @@ mod tests {
     }
 
     #[test]
-    fn github_status_without_a_pr_is_empty() {
+    fn pr_status_without_a_pr_is_empty() {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "exit 0");
 
@@ -285,8 +285,8 @@ mod tests {
     }
 
     #[test]
-    fn github_cells_render_as_nerd_font_icons() {
-        let column = column("pr", None, Some("github"), None);
+    fn pr_cells_render_as_nerd_font_icons() {
+        let column = column("pr", None, Some("pr"), None);
 
         assert_eq!(cell_icon(&column, "merged", true), "\u{f419}");
         assert_eq!(cell_icon(&column, "ready", true), "\u{f00c}");
@@ -294,7 +294,7 @@ mod tests {
 
     #[test]
     fn nerd_font_off_falls_back_to_plain_unicode() {
-        let column = column("pr", None, Some("github"), None);
+        let column = column("pr", None, Some("pr"), None);
 
         assert_eq!(cell_icon(&column, "merged", false), "◆");
         assert_eq!(cell_icon(&column, "ready", false), "✔");
@@ -469,9 +469,9 @@ mod tests {
     }
 
     #[test]
-    fn github_builtin_defaults_to_a_coarse_interval() {
+    fn pr_builtin_defaults_to_a_coarse_interval() {
         assert_eq!(
-            refresh_interval(&column("pr", None, Some("github"), None)),
+            refresh_interval(&column("pr", None, Some("pr"), None)),
             30.0
         );
     }
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn a_user_interval_overrides_the_default() {
         assert_eq!(
-            refresh_interval(&column("pr", None, Some("github"), Some(5.0))),
+            refresh_interval(&column("pr", None, Some("pr"), Some(5.0))),
             5.0
         );
         assert_eq!(
@@ -501,7 +501,7 @@ mod tests {
     }
 
     #[test]
-    fn github_swallows_gh_failures() {
+    fn pr_swallows_gh_failures() {
         let (env, ctx) = context();
         let _gh = fake_cli(env.root(), "gh", "exit 1");
 
@@ -536,7 +536,7 @@ mod tests {
             column_status(
                 &ctx,
                 ctx.checkouts.first(),
-                &column("g", None, Some("github"), None)
+                &column("g", None, Some("pr"), None)
             )
             .as_deref(),
             Some("failing")

@@ -36,7 +36,7 @@ answer using the concrete snippets under Configuration.
    the config file.
 2. Which panes should every context session open with (agent, editor,
    git client, ...), and which gets focus? Write the `layout` table.
-3. Which additional status columns do you want? (github, agent). Make sure
+3. Which additional status columns do you want? (pr, agent). Make sure
    their pre-requisites are met, then add them to the `[[status]]` table.
 4. Which key should summon the picker? Bind it in the multiplexer's config
    as shown under Instant picker.
@@ -250,12 +250,12 @@ You can add further columns via `[[status]]`. `ctx` comes with some builtin
 status integrations. The TUI re-polls every few seconds and colours known
 states.
 
-#### GitHub builtin
+#### PR builtin
 
 ```toml
 [[status]]
 name = "pr"
-builtin = "github"         # the branch's latest PR, collapsed into one cell
+builtin = "pr"             # the branch's latest PR, collapsed into one cell
 ```
 
 Requires an authenticated `gh` in the checkout (without one the cells stay

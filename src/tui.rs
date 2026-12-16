@@ -362,8 +362,8 @@ impl CtxTui {
 
     /// Repaint the panels from what is cheap to read; statuses fill in after.
     ///
-    /// A status provider may take seconds per context (the GitHub built-ins
-    /// shell out to `gh`), which is more than the panels can wait for and far
+    /// A status provider may take seconds per context (the pr built-in
+    /// shells out to `gh`), which is more than the panels can wait for and far
     /// more than the interface can stop responding for.
     fn reload(&mut self) {
         let filter = self.filter.take();
