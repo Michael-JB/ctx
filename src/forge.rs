@@ -5,25 +5,67 @@
 mod github;
 mod gitlab;
 
+use std::path::Path;
+use std::time::Duration;
+
+use crate::proc::{first_line, new_command};
+
 pub trait Forge: Sync {
-    /// The command that opens the current branch's pull request in the
-    /// browser. It runs in the checkout, where the forge's CLI finds the
-    /// pull request itself.
-    fn pr_view_command(&self) -> Vec<String>;
+    /// Open the pull request of the branch checked out in `dir` in the
+    /// browser.
+    fn open_pr(&self, dir: &Path) -> Result<(), String>;
 
     /// The most urgent fact about the latest pull request of `branch`:
     /// merged, closed, conflicts, failing, draft, pending or ready. None
-    /// without a pull request, and for a forge whose status ctx cannot read.
-    ///
-    /// `run` runs a command and returns the first line of its output.
+    /// without a pull request, when asking takes longer than `timeout`,
+    /// and for a forge whose status ctx cannot read.
     fn pr_status(
         &self,
+        _dir: &Path,
         _remote_url: &str,
         _branch: &str,
-        _run: &dyn Fn(&[&str]) -> Option<String>,
+        _timeout: Duration,
     ) -> Option<String> {
         None
     }
+}
+
+/// `Forge::open_pr` for the checkout in `dir`.
+pub fn open_pr(dir: &Path) -> Result<(), String> {
+    let remote = crate::git::git_quiet(&["remote", "get-url", "origin"], Some(dir))
+        .map_err(|err| err.to_string())?;
+    of(remote.trim()).open_pr(dir)
+}
+
+/// `Forge::pr_status` for the checkout in `dir` and its current branch.
+pub fn pr_status(dir: &Path, timeout: Duration) -> Option<String> {
+    let git = |args: &[&str]| {
+        let mut cmd = new_command("git");
+        cmd.args(args).current_dir(dir);
+        first_line(cmd, timeout)
+    };
+    let remote = git(&["remote", "get-url", "origin"])?;
+    let branch = git(&["branch", "--show-current"])?;
+    of(&remote).pr_status(dir, &remote, &branch, timeout)
+}
+
+/// Run a forge's own program in `dir`, to open a pull request.
+fn run_cli(dir: &Path, argv: &[&str]) -> Result<(), String> {
+    let result = new_command(argv[0])
+        .args(&argv[1..])
+        .current_dir(dir)
+        .output()
+        .map_err(|err| err.to_string())?;
+    if !result.status.success() {
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            "could not open the PR".to_string()
+        } else {
+            detail.to_string()
+        });
+    }
+    Ok(())
 }
 
 /// The forge of a remote URL. Hosts that name GitLab are GitLab; every
@@ -49,53 +91,87 @@ fn host(url: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proc::fake_cli;
+
+    const TIMEOUT: Duration = Duration::from_secs(2);
+
+    /// Stubs for both forges' programs that log how they were called.
+    fn stubs(dir: &Path) -> (std::path::PathBuf, [crate::proc::EnvGuard; 2]) {
+        let log = dir.join("calls");
+        let script = |name: &str| format!("echo {name} \"$@\" >> {}", log.display());
+        let guards = [
+            fake_cli(dir, "gh", &script("gh")),
+            fake_cli(dir, "glab", &script("glab")),
+        ];
+        (log, guards)
+    }
 
     #[test]
-    fn non_gitlab_remotes_default_to_gh() {
+    fn remotes_that_are_not_gitlab_open_a_pr_with_gh() {
         for url in [
             "git@github.com:jane/tool.git",
             "https://github.com/jane/tool.git",
             "ssh://git@github.com/jane/tool.git",
             "/local/mirrors/tool.git",
         ] {
-            assert_eq!(of(url).pr_view_command(), ["gh", "pr", "view", "--web"]);
+            let dir = tempfile::tempdir().unwrap();
+            let (log, _stubs) = stubs(dir.path());
+
+            of(url).open_pr(dir.path()).unwrap();
+
+            assert_eq!(std::fs::read_to_string(log).unwrap(), "gh pr view --web\n");
         }
     }
 
     #[test]
-    fn gitlab_remotes_use_glab() {
+    fn gitlab_remotes_open_a_pr_with_glab() {
         for url in [
             "git@gitlab.com:jane/tool.git",
             "https://gitlab.example.com/jane/tool.git",
             "ssh://git@gitlab.com/jane/tool.git",
         ] {
-            assert_eq!(of(url).pr_view_command(), ["glab", "mr", "view", "--web"]);
+            let dir = tempfile::tempdir().unwrap();
+            let (log, _stubs) = stubs(dir.path());
+
+            of(url).open_pr(dir.path()).unwrap();
+
+            assert_eq!(
+                std::fs::read_to_string(log).unwrap(),
+                "glab mr view --web\n"
+            );
         }
     }
 
     #[test]
     fn a_gitlab_remote_is_not_asked_on_github() {
-        let status = of("git@gitlab.com:jane/tool.git").pr_status(
-            "git@gitlab.com:jane/tool.git",
-            "main",
-            &|argv| panic!("ran {argv:?}"),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let (log, _stubs) = stubs(dir.path());
+        let url = "git@gitlab.com:jane/tool.git";
+
+        let status = of(url).pr_status(dir.path(), url, "main", TIMEOUT);
 
         assert_eq!(status, None);
+        assert!(!log.exists());
     }
 
     #[test]
     fn a_github_remote_is_asked_with_gh() {
-        let status = of("git@github.com:jane/tool.git").pr_status(
-            "git@github.com:jane/tool.git",
-            "main",
-            &|argv| {
-                assert_eq!(argv[0], "gh");
-                assert!(argv.contains(&"owner=jane") && argv.contains(&"branch=main"));
-                Some("OPEN false MERGEABLE FAILURE".to_string())
-            },
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("calls");
+        let _gh = fake_cli(
+            dir.path(),
+            "gh",
+            &format!(
+                "echo \"$@\" >> {}; echo 'OPEN false MERGEABLE FAILURE'",
+                log.display()
+            ),
         );
+        let url = "git@github.com:jane/tool.git";
+
+        let status = of(url).pr_status(dir.path(), url, "main", TIMEOUT);
 
         assert_eq!(status.as_deref(), Some("failing"));
+        let call = std::fs::read_to_string(log).unwrap();
+        assert!(call.contains("owner=jane") && call.contains("branch=main"));
     }
 }

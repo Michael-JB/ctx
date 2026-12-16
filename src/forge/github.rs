@@ -1,22 +1,27 @@
+use std::path::Path;
+use std::time::Duration;
+
 use super::Forge;
-use crate::errors::{Result, msg};
+use crate::errors::msg;
+use crate::proc::{first_line, new_command};
 
 pub struct GitHub;
 
 impl Forge for GitHub {
-    fn pr_view_command(&self) -> Vec<String> {
-        ["gh", "pr", "view", "--web"].map(str::to_string).to_vec()
+    fn open_pr(&self, dir: &Path) -> Result<(), String> {
+        super::run_cli(dir, &["gh", "pr", "view", "--web"])
     }
 
     fn pr_status(
         &self,
+        dir: &Path,
         remote_url: &str,
         branch: &str,
-        run: &dyn Fn(&[&str]) -> Option<String>,
+        timeout: Duration,
     ) -> Option<String> {
         let (owner, repo) = owner_and_repo(remote_url).ok()?;
-        let raw = run(&[
-            "gh",
+        let mut cmd = new_command("gh");
+        cmd.current_dir(dir).args([
             "api",
             "graphql",
             "-F",
@@ -29,13 +34,14 @@ impl Forge for GitHub {
             &format!("query={GITHUB_QUERY}"),
             "--jq",
             GITHUB_JQ,
-        ])?;
+        ]);
+        let raw = first_line(cmd, timeout)?;
         github_state(&raw.to_lowercase())
     }
 }
 
 /// The (owner, repo) of a git remote URL, tolerating ssh/https/scp forms.
-fn owner_and_repo(url: &str) -> Result<(String, String)> {
+fn owner_and_repo(url: &str) -> crate::errors::Result<(String, String)> {
     let trimmed = url.strip_suffix(".git").unwrap_or(url).replace(':', "/");
     let mut parts = trimmed.rsplitn(3, '/');
     let repo = parts.next().unwrap_or_default();
