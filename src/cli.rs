@@ -479,7 +479,7 @@ fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
     match app.run()? {
         Some(crate::tui::Request::Open { name }) => {
             let ctx = contexts::find_context(&deps.cfg, &name)?;
-            deps.mux.open(&ctx, None)?;
+            deps.lifecycle().open(&ctx, None)?;
         }
         Some(crate::tui::Request::New { repos, name }) => {
             create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
@@ -687,7 +687,7 @@ pub fn main() -> i32 {
             return 1;
         }
     };
-    let mux = get_multiplexer(cfg.multiplexer, cfg.layout.clone());
+    let mux = get_multiplexer(cfg.multiplexer);
     let deps = Deps { cfg, mux };
     match dispatch(cli, &deps, &mut io) {
         Ok(code) => code,
@@ -936,7 +936,6 @@ mod tests {
         assert_eq!(run.code, 0);
         assert_eq!(mux.created(), ["feat"]);
         assert!(mux.opened().is_empty());
-        assert_eq!(mux.state().values, [Some(HashMap::new())]);
     }
 
     #[test]
@@ -950,7 +949,6 @@ mod tests {
         assert!(run.out.contains("created pad at"));
         assert!(env.cfg.contexts_dir.join("pad/.ctx").is_dir());
         assert_eq!(mux.opened(), ["pad"]);
-        assert_eq!(mux.state().values, [Some(HashMap::new())]);
     }
 
     #[test]
@@ -986,13 +984,7 @@ mod tests {
         let run = invoke(&["new", "pad", "--set", "prompt=explore x"], &deps);
 
         assert_eq!(run.code, 0);
-        assert_eq!(
-            mux.state().values,
-            [Some(HashMap::from([(
-                "prompt".to_string(),
-                "explore x".to_string()
-            )]))]
-        );
+        assert!(mux.commands()[0].contains("exec claude '\"'\"'explore x'\"'\"'"));
     }
 
     #[test]
@@ -1020,20 +1012,22 @@ mod tests {
     #[test]
     fn new_marks_the_session_as_fresh() {
         let (_env, deps, mux) = registered();
+        let deps = with_claude_layout(deps);
 
         invoke(&["new", "feat", "-r", "origin"], &deps);
 
-        assert_eq!(mux.state().values, [Some(HashMap::new())]);
+        assert!(!mux.commands()[0].contains("--continue"));
     }
 
     #[test]
     fn open_marks_the_session_as_recreated() {
         let (_env, deps, mux) = registered();
+        let deps = with_claude_layout(deps);
         create(&deps, "feat");
 
         invoke(&["open", "feat"], &deps);
 
-        assert_eq!(mux.state().values, [None]);
+        assert!(mux.commands()[0].contains("--continue"));
     }
 
     fn with_claude_layout(deps: Deps) -> Deps {
@@ -1056,13 +1050,7 @@ mod tests {
         );
 
         assert_eq!(run.code, 0);
-        assert_eq!(
-            mux.state().values,
-            [Some(HashMap::from([(
-                "prompt".to_string(),
-                "explore x".to_string()
-            )]))]
-        );
+        assert!(mux.commands()[0].contains("exec claude '\"'\"'explore x'\"'\"'"));
     }
 
     #[test]
@@ -1277,6 +1265,7 @@ mod tests {
             let mut state = mux.state();
             state.running.push("feat".to_string());
             state.current = Some("feat".to_string());
+            state.watch = Some(ctx.path.clone());
         }
 
         let run = invoke(&["rm", "feat"], &deps);
@@ -1284,7 +1273,7 @@ mod tests {
         assert_eq!(run.code, 0);
         assert!(!ctx.path.exists());
         assert_eq!(mux.killed(), ["feat"]);
-        assert_eq!(mux.state().path_present_at_kill, Some(false));
+        assert_eq!(mux.state().watched_at_kill, Some(false));
     }
 
     #[test]

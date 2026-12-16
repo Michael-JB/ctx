@@ -9,7 +9,7 @@ use crate::checkout;
 use crate::config::Config;
 use crate::contexts::{self, Context};
 use crate::errors::{Result, msg};
-use crate::multiplexer::Multiplexer;
+use crate::multiplexer::{Multiplexer, Session};
 use crate::proc::carry_env;
 use crate::repos;
 
@@ -145,33 +145,73 @@ impl<'a> Lifecycle<'a> {
 
     /// Open the context's session, creating it if it does not exist. An
     /// archived context is unarchived first; the result says whether it was.
-    /// `values` are passed to `Multiplexer::open`.
+    /// `values` feed the layout's builtin panes, and only when this call
+    /// creates the session. Pass them, possibly empty, for a new context.
+    /// Pass None for a context that had a session before, so that builtins
+    /// resume.
     pub fn open(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<bool> {
         let unarchived = contexts::is_archived(ctx);
         if unarchived {
             contexts::unarchive_context(ctx)?;
         }
-        self.mux.open(ctx, values)?;
+        self.enter(ctx, values)?;
         Ok(unarchived)
     }
 
     /// Create the context's session without attaching to it. `values` are
-    /// passed to `Multiplexer::create`.
+    /// as in `open`.
     pub fn start(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<()> {
-        self.mux.create(ctx, values)?;
+        self.mux.create(&self.session(ctx, values))?;
         Ok(())
+    }
+
+    /// Whether this process runs inside the context's session.
+    pub fn is_current(&self, ctx: &Context) -> bool {
+        self.mux.is_current(&ctx.dir_name())
+    }
+
+    fn enter(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<()> {
+        // Before, not after: an attach that takes over the terminal only
+        // returns when the user detaches.
+        contexts::touch(ctx);
+        self.mux.open(&self.session(ctx, values))?;
+        Ok(())
+    }
+
+    /// The session of the context. `values` are as in `open`.
+    fn session(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Session {
+        let mut env = vec![(
+            crate::envfile::SESSION_VARIABLE.to_string(),
+            crate::envfile::context_file(&ctx.path)
+                .to_string_lossy()
+                .into_owned(),
+        )];
+        // ctx commands run inside the session must read the same config file
+        // as this process.
+        if let Ok(config) = std::env::var(crate::config::CONFIG_VARIABLE)
+            && !config.is_empty()
+        {
+            env.push((crate::config::CONFIG_VARIABLE.to_string(), config));
+        }
+        Session {
+            // The directory name, so that a rename leaves the session alone.
+            key: ctx.dir_name(),
+            cwd: ctx.path.clone(),
+            env,
+            layout: crate::layout::resolve_layout(&self.cfg.layout, values, ctx),
+        }
     }
 
     /// Archive the context and end its session.
     pub fn archive(&self, ctx: &Context) -> Result<()> {
         contexts::archive_context(ctx)?;
-        if self.mux.exists(ctx) {
-            if self.mux.is_current(ctx) {
+        if self.mux.exists(&ctx.dir_name()) {
+            if self.mux.is_current(&ctx.dir_name()) {
                 self.switch_away(ctx);
             }
             // Kill last: killing our own session ends this process, so
             // nothing after the kill is guaranteed to run.
-            self.mux.kill(ctx)?;
+            self.mux.kill(&ctx.dir_name())?;
         }
         Ok(())
     }
@@ -194,12 +234,12 @@ impl<'a> Lifecycle<'a> {
     /// Delete the context's files and end its session.
     pub fn finish_delete(&self, deletion: Deletion) -> Result<()> {
         let Deletion { ctx, doomed } = deletion;
-        let session = self.mux.exists(&ctx);
-        let own = session && self.mux.is_current(&ctx);
+        let session = self.mux.exists(&ctx.dir_name());
+        let own = session && self.mux.is_current(&ctx.dir_name());
         if session && !own {
             // End the session first, so that nothing in it writes into the
             // directory while it is deleted.
-            self.mux.kill(&ctx)?;
+            self.mux.kill(&ctx.dir_name())?;
         }
         let deleted = contexts::finish_removal(&doomed);
         if own {
@@ -207,7 +247,7 @@ impl<'a> Lifecycle<'a> {
             // Kill last: killing our own session ends this process, so
             // nothing after the kill is guaranteed to run. Kill even if
             // deleting the files failed; the startup sweep finishes that.
-            self.mux.kill(&ctx)?;
+            self.mux.kill(&ctx.dir_name())?;
         }
         deleted
     }
@@ -216,10 +256,10 @@ impl<'a> Lifecycle<'a> {
     /// Killing the session a client is attached to would close the client.
     fn switch_away(&self, ctx: &Context) {
         for other in contexts::list_contexts(self.cfg) {
-            if other.path == ctx.path || !self.mux.exists(&other) {
+            if other.path == ctx.path || !self.mux.exists(&other.dir_name()) {
                 continue;
             }
-            if self.mux.open(&other, None).is_ok() {
+            if self.enter(&other, None).is_ok() {
                 return;
             }
         }
@@ -987,5 +1027,54 @@ mod tests {
             ]
         );
         assert_eq!(unsaved[1].to_string(), "1 unpushed commit(s) in origin");
+    }
+
+    #[test]
+    fn a_session_has_the_directory_name_as_its_key_after_a_rename() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "first");
+        let renamed = rename_context(&env.cfg, &ctx, "second").unwrap();
+        let mux = FakeMux::default();
+
+        Lifecycle::new(&env.cfg, &mux).open(&renamed, None).unwrap();
+
+        assert_eq!(mux.opened(), ["first"]);
+    }
+
+    #[test]
+    fn a_session_starts_in_the_context_and_points_at_its_env_file() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "feat");
+        let mux = FakeMux::default();
+
+        Lifecycle::new(&env.cfg, &mux).start(&ctx, None).unwrap();
+
+        let session = mux.state().sessions[0].clone();
+        assert_eq!(session.cwd, ctx.path);
+        let env_file = crate::envfile::context_file(&ctx.path);
+        assert!(session.env.contains(&(
+            crate::envfile::SESSION_VARIABLE.to_string(),
+            env_file.to_string_lossy().into_owned()
+        )));
+    }
+
+    #[test]
+    fn a_session_runs_builtin_panes_as_commands() {
+        let (mut env, _origin) = registered();
+        env.cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
+            builtin: Some("claude".to_string()),
+            ..crate::layout::Pane::default()
+        });
+        let ctx = create(&env, "origin", "feat");
+        let mux = FakeMux::default();
+        let values = HashMap::from([("prompt".to_string(), "hi".to_string())]);
+
+        Lifecycle::new(&env.cfg, &mux)
+            .open(&ctx, Some(&values))
+            .unwrap();
+
+        let commands = mux.commands();
+        assert!(commands[0].contains("ctx builtin claude trust; "));
+        assert!(commands[0].contains(" exec claude hi --add-dir "));
     }
 }

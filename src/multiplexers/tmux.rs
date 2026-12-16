@@ -1,20 +1,11 @@
-use std::collections::HashMap;
 use std::path::Path;
 use std::process::Stdio;
 
-use super::CmdError;
-use crate::contexts::Context;
-use crate::layout::{Node, Pane, SplitDirection, resolve_layout};
-use crate::multiplexer::{Multiplexer, MultiplexerError};
+use super::{CmdError, session_name};
+use crate::layout::{Node, Pane, SplitDirection};
+use crate::multiplexer::{Multiplexer, MultiplexerError, Session};
 use crate::proc::{env_truthy, new_command};
 use crate::shellrun::via_shell;
-
-fn session_name(ctx: &Context) -> String {
-    // Named after the directory, so that a rename leaves the session alone.
-    let raw = format!("ctx--{}", ctx.dir_name());
-    // tmux forbids '.' and ':' in session names.
-    raw.replace(['.', ':'], "-")
-}
 
 fn tmux(args: &[&str]) -> Result<String, CmdError> {
     let argv = || {
@@ -139,15 +130,7 @@ fn create_session(
     Ok(())
 }
 
-pub struct TmuxMultiplexer {
-    layout: Node,
-}
-
-impl TmuxMultiplexer {
-    pub fn new(layout: Node) -> TmuxMultiplexer {
-        TmuxMultiplexer { layout }
-    }
-}
+pub struct TmuxMultiplexer;
 
 impl Multiplexer for TmuxMultiplexer {
     fn can_open_in_place(&self) -> bool {
@@ -155,9 +138,9 @@ impl Multiplexer for TmuxMultiplexer {
         env_truthy("TMUX")
     }
 
-    fn exists(&self, ctx: &Context) -> bool {
+    fn exists(&self, key: &str) -> bool {
         new_command("tmux")
-            .args(["has-session", "-t", &format!("={}", session_name(ctx))])
+            .args(["has-session", "-t", &format!("={}", session_name(key))])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
@@ -165,55 +148,47 @@ impl Multiplexer for TmuxMultiplexer {
             .unwrap_or(false)
     }
 
-    fn is_current(&self, ctx: &Context) -> bool {
+    fn is_current(&self, key: &str) -> bool {
         if !env_truthy("TMUX") {
             return false;
         }
         tmux(&["display-message", "-p", "#S"])
-            .map(|session| session == session_name(ctx))
+            .map(|session| session == session_name(key))
             .unwrap_or(false)
     }
 
-    fn create(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<(), MultiplexerError> {
-        if !self.exists(ctx) {
-            let layout = via_shell(&resolve_layout(&self.layout, values, ctx))
-                .map_err(|err| MultiplexerError(err.to_string()))?;
+    fn create(&self, session: &Session) -> Result<(), MultiplexerError> {
+        if !self.exists(&session.key) {
+            let layout =
+                via_shell(&session.layout).map_err(|err| MultiplexerError(err.to_string()))?;
             create_session(
-                &session_name(ctx),
-                &ctx.path,
-                &crate::multiplexer::session_env(ctx),
+                &session_name(&session.key),
+                &session.cwd,
+                &session.env,
                 &layout,
             )?;
         }
         Ok(())
     }
 
-    fn attach(
-        &self,
-        ctx: &Context,
-        values: Option<&HashMap<String, String>>,
-    ) -> Result<(), MultiplexerError> {
-        let session = session_name(ctx);
-        self.create(ctx, values)?;
+    fn open(&self, session: &Session) -> Result<(), MultiplexerError> {
+        let name = session_name(&session.key);
+        self.create(session)?;
         if env_truthy("TMUX") {
-            tmux(&["switch-client", "-t", &format!("={session}")])?;
+            tmux(&["switch-client", "-t", &format!("={name}")])?;
             Ok(())
         } else {
             use std::os::unix::process::CommandExt;
 
             let err = new_command("tmux")
-                .args(["attach-session", "-t", &format!("={session}")])
+                .args(["attach-session", "-t", &format!("={name}")])
                 .exec();
             Err(MultiplexerError(format!("could not exec tmux: {err}")))
         }
     }
 
-    fn kill(&self, ctx: &Context) -> Result<(), MultiplexerError> {
-        tmux(&["kill-session", "-t", &format!("={}", session_name(ctx))])?;
+    fn kill(&self, key: &str) -> Result<(), MultiplexerError> {
+        tmux(&["kill-session", "-t", &format!("={}", session_name(key))])?;
         Ok(())
     }
 }
@@ -227,14 +202,12 @@ mod tests {
     use crate::proc::fake_cli;
     use crate::proc::push_env;
 
-    fn ctx(repo: &str, name: &str) -> Context {
-        Context {
-            name: name.to_string(),
-            path: PathBuf::from("/w").join(name),
-            checkouts: vec![crate::contexts::Checkout {
-                repo: repo.to_string(),
-                path: PathBuf::from("/w").join(name).join(repo),
-            }],
+    fn session(key: &str, layout: Node) -> Session {
+        Session {
+            key: key.to_string(),
+            cwd: PathBuf::from("/w").join(key),
+            env: vec![("CTX_ENV".to_string(), format!("/w/{key}/.ctx/env.sh"))],
+            layout,
         }
     }
 
@@ -268,23 +241,10 @@ mod tests {
     }
 
     #[test]
-    fn a_session_is_named_after_the_directory_not_the_context() {
-        let mut renamed = ctx("repo", "first");
-        renamed.name = "second".to_string();
-
-        assert_eq!(session_name(&renamed), "ctx--first");
-    }
-
-    #[test]
-    fn session_name_replaces_forbidden_characters() {
-        assert_eq!(session_name(&ctx("repo", "a.b:c")), "ctx--a-b-c");
-    }
-
-    #[test]
     fn is_current_is_false_outside_tmux() {
         let _tmux_unset = push_env("TMUX", "");
 
-        assert!(!TmuxMultiplexer::new(Node::Pane(Pane::default())).is_current(&ctx("repo", "a")));
+        assert!(!TmuxMultiplexer.is_current("a"));
     }
 
     #[test]
@@ -292,26 +252,22 @@ mod tests {
         let env = test_env();
         let _guard = fake_cli(env.root(), "tmux", "echo 'ctx--a'");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
-        let mux = TmuxMultiplexer::new(Node::Pane(Pane::default()));
-
-        assert!(mux.is_current(&ctx("repo", "a")));
-        assert!(!mux.is_current(&ctx("repo", "b")));
+        assert!(TmuxMultiplexer.is_current("a"));
+        assert!(!TmuxMultiplexer.is_current("b"));
     }
 
     #[test]
-    fn open_resolves_builtin_panes_on_session_creation() {
+    fn open_creates_a_missing_session_whose_panes_run_through_a_launcher() {
         let env = test_env();
         // has-session fails: the session does not exist yet.
         let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
         let layout = Node::Pane(Pane {
-            builtin: Some("claude".to_string()),
+            command: Some("claude hi".to_string()),
             ..Pane::default()
         });
-        let mux = TmuxMultiplexer::new(layout);
-        let values = HashMap::from([("prompt".to_string(), "hi".to_string())]);
 
-        mux.open(&ctx("repo", "a"), Some(&values)).unwrap();
+        TmuxMultiplexer.open(&session("a", layout)).unwrap();
 
         let new_sessions: Vec<_> = calls(&log)
             .into_iter()
@@ -321,17 +277,17 @@ mod tests {
         let launcher = shlex::split(new_sessions[0].last().unwrap()).unwrap();
         assert_eq!(launcher[0], "sh");
         let script = std::fs::read_to_string(&launcher[1]).unwrap();
-        assert!(script.contains("exec sh -c 'ctx builtin claude trust; "));
-        assert!(script.contains(" exec claude hi --add-dir /w/a/repo' <&9 9<&-"));
+        assert!(script.contains("exec claude hi <&9 9<&-"));
     }
 
     #[test]
-    fn a_new_session_carries_the_context_s_env_file() {
+    fn a_new_session_gets_its_variables() {
         let env = test_env();
         let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
-        let mux = TmuxMultiplexer::new(Node::Pane(Pane::default()));
 
-        mux.create(&ctx("repo", "a"), None).unwrap();
+        TmuxMultiplexer
+            .create(&session("a", Node::Pane(Pane::default())))
+            .unwrap();
 
         let calls = calls(&log);
         let new_session = calls
@@ -404,9 +360,9 @@ mod tests {
         let env = test_env();
         let (log, _guard) = stub_tmux(&env, "[ \"$1\" = has-session ] && exit 1");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
-        let mux = TmuxMultiplexer::new(Node::Pane(Pane::default()));
 
-        mux.create(&ctx("repo", "a"), Some(&HashMap::new()))
+        TmuxMultiplexer
+            .create(&session("a", Node::Pane(Pane::default())))
             .unwrap();
 
         let calls = calls(&log);
