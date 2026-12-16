@@ -26,6 +26,7 @@ use crate::contexts::{self, Checkout, Context};
 use crate::dates;
 use crate::errors::{CtxError, Result as CtxResult};
 use crate::git::{carry_env, git_quiet, new_command};
+use crate::lifecycle::{self, Lifecycle};
 use crate::multiplexer::Multiplexer;
 use crate::{checkout, forge, repos, status};
 
@@ -35,7 +36,7 @@ pub enum Request {
         name: String,
     },
     New {
-        repos: Vec<contexts::RepoSpec>,
+        repos: Vec<lifecycle::RepoSpec>,
         name: String,
     },
 }
@@ -297,7 +298,7 @@ enum ConfirmKind {
     ArchiveStale(Vec<Context>),
     Overwrite {
         existing: Context,
-        specs: Vec<contexts::RepoSpec>,
+        specs: Vec<lifecycle::RepoSpec>,
         name: String,
     },
 }
@@ -558,7 +559,7 @@ pub struct CtxTui {
     pending_alerts: Vec<String>,
     // Mirror refreshes started when a new-context checklist was accepted,
     // keyed by repo.
-    prefetch: contexts::Refreshes,
+    prefetch: lifecycle::Refreshes,
     /// Registered repos, in the order the repos panel lists them.
     repo_order: Vec<String>,
     workers: usize,
@@ -640,7 +641,7 @@ impl CtxTui {
             filter: None,
             modal: None,
             pending_alerts: Vec::new(),
-            prefetch: contexts::Refreshes::new(),
+            prefetch: lifecycle::Refreshes::new(),
             repo_order: Vec::new(),
             workers: 0,
             update: None,
@@ -1377,12 +1378,13 @@ impl CtxTui {
             self.quit = true;
             return;
         }
-        if let Err(err) = self.mux.open(&ctx, None) {
-            self.alert(err.to_string());
-            return;
-        }
-        if self.exit_on_open {
-            self.quit = true;
+        let opened = Lifecycle::new(&self.cfg, self.mux.as_ref()).open(&ctx, None);
+        match opened {
+            Err(err) => self.alert(err.to_string()),
+            Ok(_) if self.exit_on_open => self.quit = true,
+            // The context left the Archived panel.
+            Ok(true) => self.reload(),
+            Ok(false) => {}
         }
     }
 
@@ -1445,16 +1447,21 @@ impl CtxTui {
         if repos.is_empty() {
             return;
         }
-        let specs: Vec<contexts::RepoSpec> = repos
+        let specs: Vec<lifecycle::RepoSpec> = repos
             .into_iter()
-            .map(|repo| contexts::RepoSpec { repo, base: None })
+            .map(|repo| lifecycle::RepoSpec { repo, base: None })
             .collect();
         self.start_busy(Panel::Contexts);
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         self.workers += 1;
+        let mux = self.mux.clone();
         spawn_worker(move || {
-            let added = contexts::add_checkouts(&cfg, &ctx, &specs, &contexts::Refreshes::new());
+            let added = Lifecycle::new(&cfg, mux.as_ref()).add_repos(
+                &ctx,
+                &specs,
+                &lifecycle::Refreshes::new(),
+            );
             let _ = tx.send(Event::Worker(WorkerDone {
                 reload: true,
                 finish_busy: true,
@@ -1508,7 +1515,7 @@ impl CtxTui {
             PromptKind::NewName { repos } => {
                 let specs = repos
                     .into_iter()
-                    .map(|repo| contexts::RepoSpec { repo, base: None })
+                    .map(|repo| lifecycle::RepoSpec { repo, base: None })
                     .collect();
                 self.create(specs, value)
             }
@@ -1575,7 +1582,7 @@ impl CtxTui {
     }
 
     /// Ask before a new context takes a name that is still in use.
-    fn create(&mut self, specs: Vec<contexts::RepoSpec>, name: String) {
+    fn create(&mut self, specs: Vec<lifecycle::RepoSpec>, name: String) {
         let Ok(existing) = contexts::find_any(&self.cfg, &name) else {
             self.create_over(None, specs, name);
             return;
@@ -1605,7 +1612,7 @@ impl CtxTui {
     fn create_over(
         &mut self,
         replace: Option<Context>,
-        specs: Vec<contexts::RepoSpec>,
+        specs: Vec<lifecycle::RepoSpec>,
         name: String,
     ) {
         if !self.mux.can_open_in_place() {
@@ -1640,7 +1647,8 @@ impl CtxTui {
                 }));
                 return;
             }
-            let ctx = match contexts::create(&cfg, &specs, &name, &refreshes) {
+            let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
+            let ctx = match lifecycle.create(&specs, &name, &refreshes) {
                 Err(err) => {
                     let _ = tx.send(Event::Worker(WorkerDone {
                         finish_busy: true,
@@ -1657,7 +1665,7 @@ impl CtxTui {
                 finish_busy: true,
                 ..WorkerDone::default()
             }));
-            let opened = mux.open(&ctx, Some(&HashMap::new()));
+            let opened = lifecycle.open(&ctx, Some(&HashMap::new()));
             let _ = tx.send(Event::Worker(WorkerDone {
                 alert: opened.as_ref().err().map(|err| err.to_string()),
                 exit: opened.is_ok() && exit_on_open,
@@ -1706,21 +1714,14 @@ impl CtxTui {
         let Some(ctx) = self.selected_archived() else {
             return;
         };
-        if self.unarchive(&ctx) {
-            self.open(ctx);
-        }
+        self.open(ctx);
     }
 
-    /// Whether the context is live afterwards.
-    fn unarchive(&mut self, ctx: &Context) -> bool {
+    fn unarchive(&mut self, ctx: &Context) {
         let unarchived = contexts::unarchive_context(ctx);
         self.reload();
-        match unarchived {
-            Ok(()) => true,
-            Err(err) => {
-                self.alert(err.to_string());
-                false
-            }
+        if let Err(err) = unarchived {
+            self.alert(err.to_string());
         }
     }
 
@@ -2843,7 +2844,7 @@ mod tests {
     }
 
     fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
-        contexts::create_context(&env.cfg, repo, name, None).unwrap()
+        lifecycle::create_context(&env.cfg, repo, name, None).unwrap()
     }
 
     fn slow_status_cfg(env: &TestEnv) -> Config {
@@ -2935,7 +2936,7 @@ mod tests {
         let (env, _origin) = registered();
         let cfg = slow_status_cfg(&env);
         for name in ["one", "two"] {
-            contexts::create_context(&cfg, "origin", name, None).unwrap();
+            lifecycle::create_context(&cfg, "origin", name, None).unwrap();
         }
 
         let mut app = app(&cfg, FakeMux::default());
@@ -3488,7 +3489,7 @@ mod tests {
         let (env, _origin) = registered();
         let ctx = create(&env, "origin", "one");
         crate::testutil::git(&["remote", "remove", "origin"], &ctx.checkouts[0].path);
-        contexts::create(&env.cfg, &[], "pad", &contexts::Refreshes::new()).unwrap();
+        lifecycle::create(&env.cfg, &[], "pad", &lifecycle::Refreshes::new()).unwrap();
         let log = env.root().join("gh-args");
         let _gh = env.fake_cli("gh", &format!("echo \"$@\" > {}", log.display()));
         let mut app = app(&env.cfg, FakeMux::default());
@@ -4648,7 +4649,7 @@ mod tests {
         let (env, _origin) = registered();
         let cfg = slow_status_cfg(&env);
         for name in ["one", "two"] {
-            contexts::create_context(&cfg, "origin", name, None).unwrap();
+            lifecycle::create_context(&cfg, "origin", name, None).unwrap();
         }
         let mut app = app(&cfg, FakeMux::default());
 

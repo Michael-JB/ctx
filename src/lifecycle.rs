@@ -1,0 +1,781 @@
+//! What ctx does with a context and its session: create, add repos, open. The CLI and the TUI both drive ctx through this module,
+//! and it reaches the multiplexer only through the `Multiplexer` trait.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::checkout;
+use crate::config::Config;
+use crate::contexts::{self, Context};
+use crate::errors::{Result, msg};
+use crate::git::carry_env;
+use crate::multiplexer::Multiplexer;
+use crate::repos;
+
+/// A repo to check out in a context, with an optional base branch for
+/// its work branch (default: the repo's default branch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoSpec {
+    pub repo: String,
+    pub base: Option<String>,
+}
+
+impl RepoSpec {
+    /// Parse `<repo>` or `<repo>@<base>`.
+    pub fn parse(raw: &str) -> RepoSpec {
+        let (repo, base) = match raw.split_once('@') {
+            Some((repo, base)) => (repo, Some(base.to_string())),
+            None => (raw, None),
+        };
+        RepoSpec {
+            repo: repo.to_string(),
+            base,
+        }
+    }
+}
+
+/// Mirror refreshes that are already running, keyed by repo.
+pub type Refreshes = HashMap<String, repos::Refresh>;
+
+pub struct Lifecycle<'a> {
+    cfg: &'a Config,
+    mux: &'a dyn Multiplexer,
+}
+
+impl<'a> Lifecycle<'a> {
+    pub fn new(cfg: &'a Config, mux: &'a dyn Multiplexer) -> Lifecycle<'a> {
+        Lifecycle { cfg, mux }
+    }
+
+    /// Create a context with one checkout per spec; `specs` may be empty.
+    /// `refreshes` is used as in `checkout::clone`. The context has no
+    /// session yet.
+    pub fn create(&self, specs: &[RepoSpec], name: &str, refreshes: &Refreshes) -> Result<Context> {
+        self.check_specs(specs)?;
+        let (ctx, branch) = contexts::claim(self.cfg, name)?;
+        if let Err(err) = self.clone_all(&ctx.path, &branch, specs, refreshes) {
+            // Remove a partial context so the name is free for a retry.
+            let _ = std::fs::remove_dir_all(&ctx.path);
+            return Err(err);
+        }
+        let ctx = contexts::reload(&ctx);
+        crate::envfile::write(self.cfg, &ctx)?;
+        contexts::touch(&ctx);
+        Ok(ctx)
+    }
+
+    /// Check out more repos in a live context, on the branch its existing
+    /// checkouts are on, and tell the layout's builtins about them.
+    pub fn add_repos(
+        &self,
+        ctx: &Context,
+        specs: &[RepoSpec],
+        refreshes: &Refreshes,
+    ) -> Result<Context> {
+        self.check_specs(specs)?;
+        for spec in specs {
+            if ctx.path.join(&spec.repo).exists() {
+                return msg(format!("'{}' already has '{}'", ctx.name, spec.repo));
+            }
+        }
+        let branch = contexts::branch_of(self.cfg, ctx);
+        // A failed clone removes its own directory. Successful clones are kept.
+        let cloned = self.clone_all(&ctx.path, &branch, specs, refreshes);
+        let grown = contexts::reload(ctx);
+        crate::envfile::write(self.cfg, &grown)?;
+        // Include the clones that succeeded even if another clone failed.
+        let added: Vec<PathBuf> = grown
+            .checkouts
+            .iter()
+            .filter(|checkout| specs.iter().any(|spec| spec.repo == checkout.repo))
+            .map(|checkout| checkout.path.clone())
+            .collect();
+        for builtin in crate::layout::builtins_used(&self.cfg.layout) {
+            crate::builtins::checkouts_added(builtin, &added);
+        }
+        cloned?;
+        Ok(grown)
+    }
+
+    /// Open the context's session, creating it if it does not exist. An
+    /// archived context is unarchived first; the result says whether it was.
+    /// `values` are passed to `Multiplexer::open`.
+    pub fn open(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<bool> {
+        let unarchived = contexts::is_archived(ctx);
+        if unarchived {
+            contexts::unarchive_context(ctx)?;
+        }
+        self.mux.open(ctx, values)?;
+        Ok(unarchived)
+    }
+
+    /// Create the context's session without attaching to it. `values` are
+    /// passed to `Multiplexer::create`.
+    pub fn start(&self, ctx: &Context, values: Option<&HashMap<String, String>>) -> Result<()> {
+        self.mux.create(ctx, values)?;
+        Ok(())
+    }
+
+    fn check_specs(&self, specs: &[RepoSpec]) -> Result<()> {
+        for (index, spec) in specs.iter().enumerate() {
+            if spec.repo.is_empty() || spec.base.as_deref() == Some("") {
+                return msg("a repo is written <repo> or <repo>@<branch>, with neither part empty");
+            }
+            if !repos::repo_path(self.cfg, &spec.repo).exists() {
+                return msg(format!(
+                    "repo '{}' is not registered (ctx repo add <url>)",
+                    spec.repo
+                ));
+            }
+            if specs[..index].iter().any(|other| other.repo == spec.repo) {
+                return msg(format!("repo '{}' is given twice", spec.repo));
+            }
+        }
+        Ok(())
+    }
+
+    /// Clone every spec's repo into the context at `path`, in parallel.
+    /// Each clone mostly waits on its own remote.
+    fn clone_all(
+        &self,
+        path: &Path,
+        branch: &str,
+        specs: &[RepoSpec],
+        refreshes: &Refreshes,
+    ) -> Result<()> {
+        let cfg = self.cfg;
+        std::thread::scope(|scope| {
+            let clones: Vec<_> = specs
+                .iter()
+                .map(|spec| {
+                    scope.spawn(carry_env(move || {
+                        checkout::clone(
+                            cfg,
+                            &spec.repo,
+                            &path.join(&spec.repo),
+                            branch,
+                            spec.base.as_deref(),
+                            refreshes.get(&spec.repo),
+                        )
+                    }))
+                })
+                .collect();
+            clones.into_iter().try_for_each(|clone| {
+                clone
+                    .join()
+                    .unwrap_or_else(|_| msg("a checkout failed unexpectedly"))
+            })
+        })
+    }
+}
+
+/// Test shorthand for `Lifecycle::create` where the session does not matter.
+#[cfg(test)]
+pub fn create(
+    cfg: &Config,
+    specs: &[RepoSpec],
+    name: &str,
+    refreshes: &Refreshes,
+) -> Result<Context> {
+    let mux = crate::multiplexers::fake::FakeMux::default();
+    Lifecycle::new(cfg, &mux).create(specs, name, refreshes)
+}
+
+/// Test shorthand for `Lifecycle::add_repos` where the session does not
+/// matter.
+#[cfg(test)]
+pub fn add_repos(
+    cfg: &Config,
+    ctx: &Context,
+    specs: &[RepoSpec],
+    refreshes: &Refreshes,
+) -> Result<Context> {
+    let mux = crate::multiplexers::fake::FakeMux::default();
+    Lifecycle::new(cfg, &mux).add_repos(ctx, specs, refreshes)
+}
+
+/// Test shorthand: a context with one repo.
+#[cfg(test)]
+pub fn create_context(cfg: &Config, repo: &str, name: &str, base: Option<&str>) -> Result<Context> {
+    let spec = RepoSpec {
+        repo: repo.to_string(),
+        base: base.map(str::to_string),
+    };
+    create(cfg, &[spec], name, &Refreshes::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contexts::*;
+    use crate::errors::CtxError;
+    use crate::multiplexers::fake::{Call, FakeMux};
+    use crate::testutil::{TestEnv, commit_file, commit_lfs_file, git, lfs_available, test_env};
+
+    fn registered() -> (TestEnv, PathBuf) {
+        let env = test_env();
+        let origin = env.origin();
+        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        (env, origin)
+    }
+
+    fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
+        create_context(&env.cfg, repo, name, None).unwrap()
+    }
+
+    fn two_repos() -> TestEnv {
+        let (env, _origin) = registered();
+        let tool = env.make_origin("tool", false);
+        git(&["branch", "release"], &tool);
+        commit_file(&tool, "on-main.txt", "x\n");
+        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        env
+    }
+
+    fn specs(raw: &[&str]) -> Vec<RepoSpec> {
+        raw.iter().map(|raw| RepoSpec::parse(raw)).collect()
+    }
+
+    /// The context's only checkout.
+    fn co(ctx: &Context) -> &Path {
+        let [checkout] = ctx.checkouts.as_slice() else {
+            panic!("{} holds {} checkouts", ctx.name, ctx.checkouts.len());
+        };
+        &checkout.path
+    }
+
+    #[test]
+    fn create_checks_out_the_repo() {
+        let (env, _origin) = registered();
+
+        let ctx = create(&env, "origin", "feat");
+
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("feat"));
+        assert_eq!(co(&ctx), ctx.path.join("origin"));
+        assert!(co(&ctx).join("README.md").exists());
+    }
+
+    #[test]
+    fn create_starts_a_branch_named_after_the_context() {
+        let (env, _origin) = registered();
+
+        let ctx = create(&env, "origin", "feat");
+
+        assert_eq!(checkout::current_branch(co(&ctx)), "feat");
+    }
+
+    #[test]
+    fn create_adopts_an_existing_local_branch() {
+        // "main" already exists in the fresh clone as its default branch. The
+        // context checks it out instead of failing to create a branch of that name.
+        let (env, _origin) = registered();
+
+        let ctx = create(&env, "origin", "main");
+
+        assert_eq!(checkout::current_branch(co(&ctx)), "main");
+        // No second branch was forked; the existing one is all there is.
+        assert_eq!(
+            git(&["branch", "--format=%(refname:short)"], co(&ctx)),
+            "main"
+        );
+    }
+
+    #[test]
+    fn create_applies_the_branch_prefix() {
+        let (mut env, _origin) = registered();
+        env.cfg.branch_prefix = "mb/".to_string();
+
+        let ctx = create(&env, "origin", "feat");
+
+        assert_eq!(checkout::current_branch(co(&ctx)), "mb/feat");
+    }
+
+    #[test]
+    fn create_slugs_whitespace_in_the_name() {
+        let (env, _origin) = registered();
+
+        let ctx = create(&env, "origin", " two \t words ");
+
+        assert_eq!(ctx.name, "two-words");
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("two-words"));
+        assert_eq!(checkout::current_branch(co(&ctx)), "two-words");
+        // The name as typed still resolves the context.
+        assert_eq!(find_context(&env.cfg, "two words").unwrap(), ctx);
+        assert_eq!(find_any(&env.cfg, "two words").unwrap(), ctx);
+    }
+
+    #[test]
+    fn create_rejects_a_name_slugging_to_a_taken_one() {
+        let (env, _origin) = registered();
+        create(&env, "origin", "two-words");
+
+        let err = create_context(&env.cfg, "origin", "two words", None).expect_err("must reject");
+
+        assert!(err.to_string().contains("'two-words' is already used"));
+    }
+
+    #[test]
+    fn create_smudges_lfs_files_from_the_mirror() {
+        if !lfs_available() {
+            return;
+        }
+        let env = test_env();
+        let origin = env.origin();
+        commit_lfs_file(&origin, "data.bin", "payload\n");
+        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        // Only the mirror's LFS store may serve the checkout.
+        std::fs::remove_dir_all(origin.join(".git").join("lfs")).unwrap();
+
+        let ctx = create(&env, "origin", "feat");
+
+        assert_eq!(
+            std::fs::read_to_string(co(&ctx).join("data.bin")).unwrap(),
+            "payload\n"
+        );
+    }
+
+    #[test]
+    fn failed_clone_leaves_nothing_behind() {
+        if !lfs_available() {
+            return;
+        }
+        let env = test_env();
+        let origin = env.origin();
+        commit_lfs_file(&origin, "data.bin", "x\n");
+        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        // A mirror missing LFS objects fails the clone's checkout; the explicit
+        // base skips the mirror update that would repopulate the store.
+        std::fs::remove_dir_all(repos::repo_path(&env.cfg, "origin").join("lfs")).unwrap();
+
+        let result = create_context(&env.cfg, "origin", "feat", Some("main"));
+
+        assert!(matches!(result, Err(CtxError::Git(_))));
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
+    }
+
+    #[test]
+    fn create_refuses_a_directory_in_the_way() {
+        let (env, _origin) = registered();
+        let path = env.cfg.contexts_dir.join("feat");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(path.join("keep.txt"), "x\n").unwrap();
+
+        let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
+
+        assert!(err.to_string().contains("already exists"));
+        assert!(path.join("keep.txt").exists());
+        assert!(!meta_dir(&path).exists());
+    }
+
+    #[test]
+    fn a_renamed_context_without_repos_gets_the_branch_of_its_first_name() {
+        let (env, _origin) = registered();
+        let empty = super::create(&env.cfg, &[], "feat", &Refreshes::new()).unwrap();
+        let renamed = rename_context(&env.cfg, &empty, "better").unwrap();
+        let spec = RepoSpec {
+            repo: "origin".to_string(),
+            base: None,
+        };
+
+        let grown = add_repos(&env.cfg, &renamed, &[spec], &Refreshes::new()).unwrap();
+
+        assert_eq!(checkout::current_branch(co(&grown)), "feat");
+    }
+
+    #[test]
+    fn the_first_name_of_a_renamed_context_stays_taken() {
+        let (env, _origin) = registered();
+        let first = create(&env, "origin", "feat");
+        let other = create(&env, "origin", "other");
+        let renamed = rename_context(&env.cfg, &first, "better").unwrap();
+
+        let created = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
+        let moved = rename_context(&env.cfg, &other, "feat").expect_err("must reject");
+
+        for err in [created, moved] {
+            assert_eq!(
+                err.to_string(),
+                "'feat' is the directory of context 'better'"
+            );
+        }
+        // The context itself can take its first name back.
+        assert_eq!(rename_context(&env.cfg, &renamed, "feat").unwrap(), first);
+    }
+
+    #[test]
+    fn create_rejects_an_empty_name() {
+        let (env, _origin) = registered();
+
+        for name in ["", "   "] {
+            let err = create_context(&env.cfg, "origin", name, None).expect_err("must reject");
+            assert!(err.to_string().contains("must not be empty"));
+        }
+    }
+
+    #[test]
+    fn create_rejects_path_like_names() {
+        let (env, _origin) = registered();
+
+        for name in ["a/b", ".", ".."] {
+            let err = create_context(&env.cfg, "origin", name, None).expect_err("must reject");
+            assert!(err.to_string().contains("single path component"));
+        }
+        assert_eq!(list_contexts(&env.cfg), vec![]);
+    }
+
+    #[test]
+    fn create_rejects_an_option_like_name() {
+        let (env, _origin) = registered();
+
+        for name in ["-feat", ".hidden"] {
+            let err = create_context(&env.cfg, "origin", name, None).expect_err("must reject");
+            assert!(err.to_string().contains("must not start with '-' or '.'"));
+        }
+    }
+
+    #[test]
+    fn create_rejects_names_unfit_for_branches() {
+        let (env, _origin) = registered();
+
+        for name in ["feat~1", "a..b", "what?", "feat.lock"] {
+            let err = create_context(&env.cfg, "origin", name, None).expect_err("must reject");
+            assert!(err.to_string().contains("valid branch name"));
+        }
+        assert_eq!(list_contexts(&env.cfg), vec![]);
+    }
+
+    #[test]
+    fn create_points_the_remote_at_the_registered_url() {
+        let (env, origin) = registered();
+
+        let ctx = create(&env, "origin", "feat");
+
+        assert_eq!(
+            git(&["remote", "get-url", "origin"], co(&ctx)),
+            origin.to_string_lossy()
+        );
+    }
+
+    #[test]
+    fn create_includes_the_latest_origin_commits() {
+        let (env, origin) = registered();
+        commit_file(&origin, "new.txt", "x\n");
+
+        let ctx = create(&env, "origin", "feat");
+
+        assert!(co(&ctx).join("new.txt").exists());
+    }
+
+    #[test]
+    fn create_with_a_finished_refresh_does_not_fetch() {
+        let (env, origin) = registered();
+        commit_file(&origin, "new.txt", "x\n");
+        let refresh = repos::Refresh::default();
+        refresh.finish(Ok(()));
+        let refreshes = Refreshes::from([("origin".to_string(), refresh)]);
+
+        let ctx =
+            super::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes).unwrap();
+
+        assert!(!co(&ctx).join("new.txt").exists());
+    }
+
+    #[test]
+    fn create_reports_a_failed_refresh() {
+        let (env, _origin) = registered();
+        let refresh = repos::Refresh::default();
+        refresh.finish(msg("boom"));
+        let refreshes = Refreshes::from([("origin".to_string(), refresh)]);
+
+        let err = super::create(&env.cfg, &[RepoSpec::parse("origin")], "feat", &refreshes)
+            .expect_err("a failed refresh must fail the create");
+
+        assert_eq!(err.to_string(), "boom");
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
+    }
+
+    #[test]
+    fn create_from_a_base_branch() {
+        let (env, origin) = registered();
+        git(&["branch", "other"], &origin);
+        commit_file(&origin, "on-main.txt", "x\n");
+
+        let ctx = create_context(&env.cfg, "origin", "feat", Some("other")).unwrap();
+
+        assert_eq!(checkout::current_branch(co(&ctx)), "feat");
+        assert!(!co(&ctx).join("on-main.txt").exists());
+    }
+
+    #[test]
+    fn create_with_a_missing_base_fails_cleanly() {
+        let (env, _origin) = registered();
+
+        let err =
+            create_context(&env.cfg, "origin", "feat", Some("nope")).expect_err("must reject");
+
+        assert!(err.to_string().contains("branch 'nope' not found"));
+        assert_eq!(list_contexts(&env.cfg), vec![]);
+    }
+
+    #[test]
+    fn create_rejects_a_taken_name() {
+        let (env, _origin) = registered();
+        create(&env, "origin", "feat");
+
+        let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
+
+        assert!(err.to_string().contains("is already used"));
+    }
+
+    #[test]
+    fn create_rejects_an_unregistered_repo() {
+        let env = test_env();
+
+        let err = create_context(&env.cfg, "nope", "feat", None).expect_err("must reject");
+
+        assert!(err.to_string().contains("not registered"));
+    }
+
+    #[test]
+    fn create_from_an_empty_repo() {
+        let env = test_env();
+        let origin = env.make_origin("empty", true);
+        repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+
+        let ctx = create(&env, "empty", "feat");
+
+        assert_eq!(checkout::current_branch(co(&ctx)), "feat");
+        // Listing must not choke on the missing reflog/index of an unborn branch.
+        assert_eq!(list_contexts(&env.cfg), vec![ctx]);
+    }
+
+    #[test]
+    fn create_without_a_repo_makes_a_directory_holding_no_checkout() {
+        let env = test_env();
+
+        let ctx = super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+
+        assert_eq!(ctx.path, env.cfg.contexts_dir.join("pad"));
+        assert!(ctx.checkouts.is_empty());
+        assert_eq!(list_contexts(&env.cfg), vec![ctx]);
+    }
+
+    #[test]
+    fn contexts_share_one_name_pool_with_or_without_a_repo() {
+        let (env, _origin) = registered();
+        create(&env, "origin", "feat");
+
+        let err = super::create(&env.cfg, &[], "feat", &Refreshes::new()).expect_err("must reject");
+        assert!(err.to_string().contains("is already used"));
+
+        super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+        let err = create_context(&env.cfg, "origin", "pad", None).expect_err("must reject");
+        assert!(err.to_string().contains("is already used"));
+    }
+
+    #[test]
+    fn create_checks_out_every_repo_on_the_context_s_branch() {
+        let env = two_repos();
+
+        let ctx = super::create(
+            &env.cfg,
+            &specs(&["tool", "origin"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .unwrap();
+
+        let repos: Vec<&str> = ctx.checkouts.iter().map(|c| c.repo.as_str()).collect();
+        assert_eq!(repos, ["origin", "tool"]);
+        for checkout in &ctx.checkouts {
+            assert_eq!(checkout.path, ctx.path.join(&checkout.repo));
+            assert_eq!(checkout::current_branch(&checkout.path), "feat");
+        }
+    }
+
+    #[test]
+    fn create_bases_each_repo_on_its_own_branch() {
+        let env = two_repos();
+
+        let ctx = super::create(
+            &env.cfg,
+            &specs(&["origin", "tool@release"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .unwrap();
+
+        assert!(ctx.path.join("origin").join("README.md").exists());
+        assert!(!ctx.path.join("tool").join("on-main.txt").exists());
+    }
+
+    #[test]
+    fn create_with_one_failing_repo_leaves_nothing_behind() {
+        let env = two_repos();
+
+        let err = super::create(
+            &env.cfg,
+            &specs(&["origin", "tool@nope"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .expect_err("must reject");
+
+        assert!(err.to_string().contains("branch 'nope' not found"));
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
+    }
+
+    #[test]
+    fn add_checks_out_a_further_repo_beside_the_first() {
+        let env = two_repos();
+        let ctx = create(&env, "origin", "feat");
+        std::fs::write(co(&ctx).join("wip.txt"), "x\n").unwrap();
+
+        let grown = add_repos(&env.cfg, &ctx, &specs(&["tool"]), &Refreshes::new()).unwrap();
+
+        assert_eq!(grown.repos(), "origin, tool");
+        assert_eq!(checkout::current_branch(&grown.checkouts[1].path), "feat");
+        assert!(co(&ctx).join("wip.txt").exists());
+        assert_eq!(find_context(&env.cfg, "feat").unwrap(), grown);
+    }
+
+    #[test]
+    fn add_gives_a_context_without_a_repo_its_first() {
+        let env = two_repos();
+        let ctx = super::create(&env.cfg, &[], "pad", &Refreshes::new()).unwrap();
+
+        let grown = add_repos(&env.cfg, &ctx, &specs(&["tool"]), &Refreshes::new()).unwrap();
+
+        assert_eq!(checkout::current_branch(co(&grown)), "pad");
+    }
+
+    #[test]
+    fn add_follows_the_branch_of_a_renamed_context() {
+        let env = two_repos();
+        let renamed = rename_context(&env.cfg, &create(&env, "origin", "feat"), "better").unwrap();
+
+        let grown = add_repos(&env.cfg, &renamed, &specs(&["tool"]), &Refreshes::new()).unwrap();
+
+        assert_eq!(checkout::current_branch(&grown.checkouts[1].path), "feat");
+    }
+
+    #[test]
+    fn add_rejects_a_repo_the_context_holds() {
+        let env = two_repos();
+        let ctx = create(&env, "origin", "feat");
+
+        let err = add_repos(&env.cfg, &ctx, &specs(&["origin"]), &Refreshes::new())
+            .expect_err("must reject");
+
+        assert!(err.to_string().contains("'feat' already has 'origin'"));
+    }
+
+    #[test]
+    fn a_failed_add_leaves_the_context_as_it_was() {
+        let env = two_repos();
+        let ctx = create(&env, "origin", "feat");
+
+        let err = add_repos(&env.cfg, &ctx, &specs(&["tool@nope"]), &Refreshes::new())
+            .expect_err("must reject");
+
+        assert!(err.to_string().contains("branch 'nope' not found"));
+        assert_eq!(find_context(&env.cfg, "feat").unwrap(), ctx);
+        assert!(!ctx.path.join("tool").exists());
+    }
+
+    #[test]
+    fn create_rejects_an_empty_repo_or_base() {
+        let env = two_repos();
+
+        for spec in ["origin@", "@release", ""] {
+            let err = super::create(&env.cfg, &specs(&[spec]), "feat", &Refreshes::new())
+                .expect_err("must reject");
+            assert!(err.to_string().contains("neither part empty"), "{spec}");
+        }
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
+    }
+
+    #[test]
+    fn create_rejects_a_repo_given_twice() {
+        let env = two_repos();
+
+        let err = super::create(
+            &env.cfg,
+            &specs(&["origin", "origin@release"]),
+            "feat",
+            &Refreshes::new(),
+        )
+        .expect_err("must reject");
+
+        assert!(err.to_string().contains("'origin' is given twice"));
+        assert!(!env.cfg.contexts_dir.join("feat").exists());
+    }
+
+    #[test]
+    fn create_refuses_a_file_in_the_way() {
+        let env = test_env();
+        let path = env.cfg.contexts_dir.join("pad");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "keep").unwrap();
+
+        let err = super::create(&env.cfg, &[], "pad", &Refreshes::new()).expect_err("must reject");
+
+        assert!(err.to_string().contains("already exists"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep");
+    }
+
+    #[test]
+    fn create_refuses_a_symlink_in_the_way() {
+        let env = test_env();
+        let path = env.cfg.contexts_dir.join("pad");
+        let target = env.root().join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+
+        let err = super::create(&env.cfg, &[], "pad", &Refreshes::new()).expect_err("must reject");
+
+        assert!(err.to_string().contains("already exists"));
+        assert!(path.is_symlink());
+        assert!(!meta_dir(&target).exists());
+    }
+
+    #[test]
+    fn archive_keeps_the_context_name_reserved() {
+        let (env, _origin) = registered();
+        let archived = create(&env, "origin", "feat");
+        archive_context(&archived).unwrap();
+
+        let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
+
+        assert!(
+            err.to_string()
+                .contains("already used by an archived context")
+        );
+        assert_eq!(list_archived(&env.cfg), vec![archived]);
+    }
+
+    #[test]
+    fn create_rejects_names_reserved_for_deletion() {
+        let (env, _origin) = registered();
+
+        let err =
+            create_context(&env.cfg, "origin", "feat.deleting", None).expect_err("must reject");
+
+        assert!(err.to_string().contains(".deleting"));
+    }
+
+    #[test]
+    fn open_unarchives_an_archived_context() {
+        let (env, _origin) = registered();
+        let ctx = create(&env, "origin", "feat");
+        archive_context(&ctx).unwrap();
+        let mux = FakeMux::default();
+
+        let unarchived = Lifecycle::new(&env.cfg, &mux).open(&ctx, None).unwrap();
+
+        assert!(unarchived);
+        assert_eq!(list_contexts(&env.cfg), vec![ctx]);
+        assert_eq!(mux.calls(), [Call::Open("feat".to_string())]);
+    }
+}

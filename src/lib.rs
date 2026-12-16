@@ -12,6 +12,7 @@ pub mod errors;
 pub mod forge;
 pub mod git;
 pub mod layout;
+pub mod lifecycle;
 pub mod migrate;
 pub mod multiplexer;
 pub mod multiplexers;

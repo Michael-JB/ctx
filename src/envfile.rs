@@ -43,7 +43,7 @@ pub fn write(cfg: &Config, ctx: &Context) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contexts::{self, RepoSpec};
+    use crate::lifecycle::RepoSpec;
     use crate::testutil::test_env;
 
     #[test]
@@ -54,7 +54,7 @@ mod tests {
             crate::repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
         }
         let specs = [RepoSpec::parse("origin"), RepoSpec::parse("tool")];
-        let ctx = contexts::create(&env.cfg, &specs, "feat", &Default::default()).unwrap();
+        let ctx = crate::lifecycle::create(&env.cfg, &specs, "feat", &Default::default()).unwrap();
         std::fs::create_dir_all(&env.cfg.env_dir).unwrap();
         // Only one repo has a file. Sourcing must still succeed.
         std::fs::write(repo_file(&env.cfg, "tool"), "export FROM_TOOL=yes\n").unwrap();
@@ -75,7 +75,7 @@ mod tests {
     fn a_context_without_repos_gets_a_file_too() {
         let env = test_env();
 
-        let ctx = contexts::create(&env.cfg, &[], "pad", &Default::default()).unwrap();
+        let ctx = crate::lifecycle::create(&env.cfg, &[], "pad", &Default::default()).unwrap();
 
         assert!(context_file(&ctx.path).is_file());
     }
@@ -85,9 +85,9 @@ mod tests {
         let env = test_env();
         let origin = env.origin();
         crate::repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        let ctx = contexts::create(&env.cfg, &[], "pad", &Default::default()).unwrap();
+        let ctx = crate::lifecycle::create(&env.cfg, &[], "pad", &Default::default()).unwrap();
 
-        contexts::add_checkouts(
+        crate::lifecycle::add_repos(
             &env.cfg,
             &ctx,
             &[RepoSpec::parse("origin")],
