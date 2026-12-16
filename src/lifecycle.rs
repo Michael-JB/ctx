@@ -427,6 +427,19 @@ pub mod fixtures {
         (env, ctx)
     }
 
+    /// The context `name` with a checkout of `repo`.
+    pub fn context(env: &crate::config::fixtures::TestEnv, repo: &str, name: &str) -> Context {
+        create_context(&env.cfg, repo, name, None).unwrap()
+    }
+
+    /// The path of the context's only checkout.
+    pub fn co(ctx: &Context) -> &std::path::Path {
+        let [checkout] = ctx.checkouts.as_slice() else {
+            panic!("{} holds {} checkouts", ctx.name, ctx.checkouts.len());
+        };
+        &checkout.path
+    }
+
     /// A context with one repo.
     pub fn create_context(
         cfg: &Config,
@@ -445,6 +458,7 @@ pub mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::fixtures::*;
+    use super::fixtures::{co, context};
     use super::*;
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::contexts::*;
@@ -455,27 +469,15 @@ mod tests {
     use crate::multiplexers::fake::{Call, FakeMux};
     use crate::repos::fixtures::{registered, two_repos};
 
-    fn create(env: &TestEnv, repo: &str, name: &str) -> Context {
-        create_context(&env.cfg, repo, name, None).unwrap()
-    }
-
     fn specs(raw: &[&str]) -> Vec<RepoSpec> {
         raw.iter().map(|raw| RepoSpec::parse(raw)).collect()
-    }
-
-    /// The context's only checkout.
-    fn co(ctx: &Context) -> &Path {
-        let [checkout] = ctx.checkouts.as_slice() else {
-            panic!("{} holds {} checkouts", ctx.name, ctx.checkouts.len());
-        };
-        &checkout.path
     }
 
     #[test]
     fn create_checks_out_the_repo() {
         let (env, _origin) = registered();
 
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert_eq!(ctx.path, env.cfg.contexts_dir.join("feat"));
         assert_eq!(co(&ctx), ctx.path.join("origin"));
@@ -486,7 +488,7 @@ mod tests {
     fn create_starts_a_branch_named_after_the_context() {
         let (env, _origin) = registered();
 
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert_eq!(checkout::current_branch(co(&ctx)), "feat");
     }
@@ -497,7 +499,7 @@ mod tests {
         // context checks it out instead of failing to create a branch of that name.
         let (env, _origin) = registered();
 
-        let ctx = create(&env, "origin", "main");
+        let ctx = context(&env, "origin", "main");
 
         assert_eq!(checkout::current_branch(co(&ctx)), "main");
         // No second branch was forked; the existing one is all there is.
@@ -512,7 +514,7 @@ mod tests {
         let (mut env, _origin) = registered();
         env.cfg.branch_prefix = "mb/".to_string();
 
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert_eq!(checkout::current_branch(co(&ctx)), "mb/feat");
     }
@@ -521,7 +523,7 @@ mod tests {
     fn create_slugs_whitespace_in_the_name() {
         let (env, _origin) = registered();
 
-        let ctx = create(&env, "origin", " two \t words ");
+        let ctx = context(&env, "origin", " two \t words ");
 
         assert_eq!(ctx.name, "two-words");
         assert_eq!(ctx.path, env.cfg.contexts_dir.join("two-words"));
@@ -534,7 +536,7 @@ mod tests {
     #[test]
     fn create_rejects_a_name_slugging_to_a_taken_one() {
         let (env, _origin) = registered();
-        create(&env, "origin", "two-words");
+        context(&env, "origin", "two-words");
 
         let err = create_context(&env.cfg, "origin", "two words", None).expect_err("must reject");
 
@@ -553,7 +555,7 @@ mod tests {
         // Only the mirror's LFS store may serve the checkout.
         std::fs::remove_dir_all(origin.join(".git").join("lfs")).unwrap();
 
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert_eq!(
             std::fs::read_to_string(co(&ctx).join("data.bin")).unwrap(),
@@ -612,8 +614,8 @@ mod tests {
     #[test]
     fn the_first_name_of_a_renamed_context_stays_taken() {
         let (env, _origin) = registered();
-        let first = create(&env, "origin", "feat");
-        let other = create(&env, "origin", "other");
+        let first = context(&env, "origin", "feat");
+        let other = context(&env, "origin", "other");
         let renamed = rename_context(&env.cfg, &first, "better").unwrap();
 
         let created = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
@@ -675,7 +677,7 @@ mod tests {
     fn create_points_the_remote_at_the_registered_url() {
         let (env, origin) = registered();
 
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert_eq!(
             git(&["remote", "get-url", "origin"], co(&ctx)),
@@ -688,7 +690,7 @@ mod tests {
         let (env, origin) = registered();
         commit_file(&origin, "new.txt", "x\n");
 
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         assert!(co(&ctx).join("new.txt").exists());
     }
@@ -749,7 +751,7 @@ mod tests {
     #[test]
     fn create_rejects_a_taken_name() {
         let (env, _origin) = registered();
-        create(&env, "origin", "feat");
+        context(&env, "origin", "feat");
 
         let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
 
@@ -771,7 +773,7 @@ mod tests {
         let origin = make_origin(env.root(), "empty", true);
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
-        let ctx = create(&env, "empty", "feat");
+        let ctx = context(&env, "empty", "feat");
 
         assert_eq!(checkout::current_branch(co(&ctx)), "feat");
         // Listing must not choke on the missing reflog/index of an unborn branch.
@@ -792,7 +794,7 @@ mod tests {
     #[test]
     fn contexts_share_one_name_pool_with_or_without_a_repo() {
         let (env, _origin) = registered();
-        create(&env, "origin", "feat");
+        context(&env, "origin", "feat");
 
         let err = super::fixtures::create(&env.cfg, &[], "feat", &Refreshes::new())
             .expect_err("must reject");
@@ -858,7 +860,7 @@ mod tests {
     #[test]
     fn add_checks_out_a_further_repo_beside_the_first() {
         let env = two_repos();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         std::fs::write(co(&ctx).join("wip.txt"), "x\n").unwrap();
 
         let grown = add_repos(&env.cfg, &ctx, &specs(&["tool"]), &Refreshes::new()).unwrap();
@@ -882,7 +884,7 @@ mod tests {
     #[test]
     fn add_follows_the_branch_of_a_renamed_context() {
         let env = two_repos();
-        let renamed = rename_context(&env.cfg, &create(&env, "origin", "feat"), "better").unwrap();
+        let renamed = rename_context(&env.cfg, &context(&env, "origin", "feat"), "better").unwrap();
 
         let grown = add_repos(&env.cfg, &renamed, &specs(&["tool"]), &Refreshes::new()).unwrap();
 
@@ -892,7 +894,7 @@ mod tests {
     #[test]
     fn add_rejects_a_repo_the_context_holds() {
         let env = two_repos();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         let err = add_repos(&env.cfg, &ctx, &specs(&["origin"]), &Refreshes::new())
             .expect_err("must reject");
@@ -903,7 +905,7 @@ mod tests {
     #[test]
     fn a_failed_add_leaves_the_context_as_it_was() {
         let env = two_repos();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
 
         let err = add_repos(&env.cfg, &ctx, &specs(&["tool@nope"]), &Refreshes::new())
             .expect_err("must reject");
@@ -975,7 +977,7 @@ mod tests {
     #[test]
     fn archive_keeps_the_context_name_reserved() {
         let (env, _origin) = registered();
-        let archived = create(&env, "origin", "feat");
+        let archived = context(&env, "origin", "feat");
         archive_context(&archived).unwrap();
 
         let err = create_context(&env.cfg, "origin", "feat", None).expect_err("must reject");
@@ -1000,8 +1002,8 @@ mod tests {
     /// A context with a session, and one more context with a session.
     fn two_sessions() -> (TestEnv, FakeMux, Context, Context) {
         let (env, _origin) = registered();
-        let one = create(&env, "origin", "one");
-        let two = create(&env, "origin", "two");
+        let one = context(&env, "origin", "one");
+        let two = context(&env, "origin", "two");
         let mux = FakeMux::default();
         mux.state().running = vec!["one".to_string(), "two".to_string()];
         (env, mux, one, two)
@@ -1010,7 +1012,7 @@ mod tests {
     #[test]
     fn open_unarchives_an_archived_context() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         archive_context(&ctx).unwrap();
         let mux = FakeMux::default();
 
@@ -1090,7 +1092,7 @@ mod tests {
     #[test]
     fn unsaved_work_lists_uncommitted_changes_and_unpushed_commits() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         assert_eq!(unsaved_work(&ctx).unwrap(), []);
         commit_file(co(&ctx), "new.txt", "x\n");
         std::fs::write(co(&ctx).join("README.md"), "changed\n").unwrap();
@@ -1115,7 +1117,7 @@ mod tests {
     #[test]
     fn a_session_has_the_directory_name_as_its_key_after_a_rename() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "first");
+        let ctx = context(&env, "origin", "first");
         let renamed = rename_context(&env.cfg, &ctx, "second").unwrap();
         let mux = FakeMux::default();
 
@@ -1129,7 +1131,7 @@ mod tests {
     #[test]
     fn a_session_starts_in_the_context_and_points_at_its_env_file() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         let mux = FakeMux::default();
 
         Lifecycle::new(&env.cfg, &mux)
@@ -1177,7 +1179,7 @@ mod tests {
             builtin: crate::builtins::find("echo"),
             ..crate::layout::Pane::default()
         });
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         let mux = FakeMux::default();
         let values = HashMap::from([("word".to_string(), "hi".to_string())]);
 
@@ -1225,9 +1227,9 @@ mod tests {
     #[test]
     fn empty_archive_deletes_all_archived_contexts() {
         let (env, _origin) = registered();
-        archive_context(&create(&env, "origin", "one")).unwrap();
-        archive_context(&create(&env, "origin", "two")).unwrap();
-        let kept = create(&env, "origin", "live");
+        archive_context(&context(&env, "origin", "one")).unwrap();
+        archive_context(&context(&env, "origin", "two")).unwrap();
+        let kept = context(&env, "origin", "live");
 
         let mux = FakeMux::default();
         Lifecycle::new(&env.cfg, &mux).empty_archive().unwrap();
@@ -1241,11 +1243,11 @@ mod tests {
         let (mut env, _origin) = registered();
         env.cfg.prune_after_days = 30;
         let day = std::time::Duration::from_secs(24 * 60 * 60);
-        let old = create(&env, "origin", "old");
+        let old = context(&env, "origin", "old");
         archive_context(&old).unwrap();
-        let fresh = create(&env, "origin", "fresh");
+        let fresh = context(&env, "origin", "fresh");
         archive_context(&fresh).unwrap();
-        let live = create(&env, "origin", "live");
+        let live = context(&env, "origin", "live");
         backdate_archived(&old, 31 * day);
         backdate_archived(&fresh, 29 * day);
         let now = SystemTime::now();
@@ -1265,7 +1267,7 @@ mod tests {
     #[test]
     fn emptying_the_archive_ends_a_session_an_archived_context_still_has() {
         let (env, _origin) = registered();
-        archive_context(&create(&env, "origin", "feat")).unwrap();
+        archive_context(&context(&env, "origin", "feat")).unwrap();
         let mux = FakeMux::default();
         mux.state().running.push("feat".to_string());
 
@@ -1277,7 +1279,10 @@ mod tests {
     #[test]
     fn emptying_the_archive_deletes_the_rest_when_ending_a_session_fails() {
         let (env, _origin) = registered();
-        let contexts = [create(&env, "origin", "one"), create(&env, "origin", "two")];
+        let contexts = [
+            context(&env, "origin", "one"),
+            context(&env, "origin", "two"),
+        ];
         for ctx in &contexts {
             archive_context(ctx).unwrap();
         }
@@ -1299,7 +1304,7 @@ mod tests {
     #[test]
     fn a_new_session_starts_without_the_agent_status_of_a_dead_one() {
         let (env, _origin) = registered();
-        let ctx = create(&env, "origin", "feat");
+        let ctx = context(&env, "origin", "feat");
         crate::status::set_agent_status(&ctx.path, Some("working"));
         let mux = FakeMux::default();
         let lifecycle = Lifecycle::new(&env.cfg, &mux);
