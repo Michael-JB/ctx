@@ -36,8 +36,7 @@ pub fn name_from_url(url: &str) -> String {
 
 /// Whether a git call failed for want of credentials it could not prompt for.
 pub fn needs_credentials(err: &CtxError) -> bool {
-    matches!(err, CtxError::Git(git)
-        if git.stderr.as_deref().is_some_and(|stderr| stderr.contains("terminal prompts disabled")))
+    matches!(err, CtxError::Git(git) if git.needs_credentials())
 }
 
 /// The scheme, userinfo, host and path of a URL, or None for scp/local forms.
