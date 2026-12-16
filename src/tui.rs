@@ -1856,15 +1856,10 @@ enum Teardown {
 
 fn fetch_cell(cfg: &Config, ctx: &Context, checkout: Option<&Checkout>, index: usize) -> CellValue {
     if index == 0 {
-        // Colour a status cell if its value is a well-known status word.
         let state = checkout
             .map(|checkout| status::git_state(status::Target { ctx, checkout }))
             .unwrap_or_default();
-        let style = status::STATUS_STYLES
-            .iter()
-            .find(|(word, _)| *word == state)
-            .map(|(_, style)| *style);
-        return CellValue::styled(state, style);
+        return CellValue::plain(state);
     }
     let column = &cfg.status[index - 1];
     match status::column_status(ctx, checkout, column) {
