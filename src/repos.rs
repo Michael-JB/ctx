@@ -328,16 +328,37 @@ pub fn default_branch(cfg: &Config, name: &str) -> Result<String> {
 #[cfg(test)]
 pub mod fixtures {
     use std::path::PathBuf;
+    use std::sync::OnceLock;
 
     use crate::config::fixtures::{TestEnv, test_env};
-    use crate::git::fixtures::{commit_file, git, make_origin, origin_repo};
+    use crate::git::fixtures::{commit_file, copy_dir, git, make_origin, origin_repo};
 
     /// A test config with the repo `origin` registered, and the path of
     /// the repository it was registered from.
     pub fn registered() -> (TestEnv, PathBuf) {
+        // Copying a mirror made once is much cheaper than the git calls
+        // that make one. A mirror names its origin by path, so each copy
+        // is pointed at its own.
+        static TEMPLATE: OnceLock<(TestEnv, PathBuf)> = OnceLock::new();
+        let (template, template_origin) = TEMPLATE.get_or_init(|| {
+            let env = test_env();
+            let origin = origin_repo(env.root());
+            super::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+            (env, origin)
+        });
         let env = test_env();
         let origin = origin_repo(env.root());
-        super::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+        let mirror = super::repo_path(&env.cfg, "origin");
+        std::fs::create_dir_all(&env.cfg.repos_dir).unwrap();
+        copy_dir(&super::repo_path(&template.cfg, "origin"), &mirror);
+        let config = std::fs::read_to_string(mirror.join("config")).unwrap();
+        let template_url = template_origin.to_string_lossy();
+        assert!(config.contains(&*template_url));
+        std::fs::write(
+            mirror.join("config"),
+            config.replace(&*template_url, &origin.to_string_lossy()),
+        )
+        .unwrap();
         (env, origin)
     }
 

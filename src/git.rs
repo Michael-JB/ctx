@@ -289,14 +289,40 @@ pub mod fixtures {
         git(&["commit", "-m", &format!("add {name}")], repo);
     }
 
+    /// Copy the directory `from` to the new directory `to`.
+    pub fn copy_dir(from: &Path, to: &Path) {
+        std::fs::create_dir(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_dir(&entry.path(), &target);
+            } else {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
     /// A local repo `<root>/<name>` standing in for a remote origin.
     pub fn make_origin(root: &Path, name: &str, empty: bool) -> PathBuf {
+        // Copying a repo made once is much cheaper than the git calls that
+        // make one.
+        static TEMPLATE: OnceLock<tempfile::TempDir> = OnceLock::new();
         let path = root.join(name);
-        std::fs::create_dir(&path).unwrap();
-        git(&["init"], &path);
-        if !empty {
-            commit_file(&path, "README.md", "hello\n");
+        if empty {
+            std::fs::create_dir(&path).unwrap();
+            git(&["init"], &path);
+            return path;
         }
+        let template = TEMPLATE.get_or_init(|| {
+            let dir = tempfile::tempdir().expect("create origin template dir");
+            let repo = dir.path().join("repo");
+            std::fs::create_dir(&repo).unwrap();
+            git(&["init"], &repo);
+            commit_file(&repo, "README.md", "hello\n");
+            dir
+        });
+        copy_dir(&template.path().join("repo"), &path);
         path
     }
 
