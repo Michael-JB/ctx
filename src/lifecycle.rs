@@ -100,14 +100,14 @@ pub struct Deletion {
 
 /// The operations on a context that involve its checkouts or its session.
 #[derive(Clone)]
-pub struct Lifecycle {
+pub struct ContextLifecycle {
     cfg: Arc<Config>,
     mux: Arc<dyn Multiplexer>,
 }
 
-impl Lifecycle {
-    pub fn new(cfg: Arc<Config>, mux: Arc<dyn Multiplexer>) -> Lifecycle {
-        Lifecycle { cfg, mux }
+impl ContextLifecycle {
+    pub fn new(cfg: Arc<Config>, mux: Arc<dyn Multiplexer>) -> ContextLifecycle {
+        ContextLifecycle { cfg, mux }
     }
 
     /// Whether opening a context returns control instead of taking over
@@ -406,7 +406,7 @@ impl Lifecycle {
 pub mod fixtures {
     use super::*;
 
-    /// `Lifecycle::create`.
+    /// `ContextLifecycle::create`.
     pub fn create(
         cfg: &Config,
         specs: &[RepoSpec],
@@ -414,10 +414,10 @@ pub mod fixtures {
         refreshes: &Refreshes,
     ) -> Result<Context> {
         let mux = crate::multiplexers::fake::FakeMux::default();
-        Lifecycle::new(Arc::new(cfg.clone()), Arc::new(mux)).create(specs, name, refreshes)
+        ContextLifecycle::new(Arc::new(cfg.clone()), Arc::new(mux)).create(specs, name, refreshes)
     }
 
-    /// `Lifecycle::add_repos`.
+    /// `ContextLifecycle::add_repos`.
     pub fn add_repos(
         cfg: &Config,
         ctx: &Context,
@@ -425,7 +425,7 @@ pub mod fixtures {
         refreshes: &Refreshes,
     ) -> Result<Context> {
         let mux = crate::multiplexers::fake::FakeMux::default();
-        Lifecycle::new(Arc::new(cfg.clone()), Arc::new(mux)).add_repos(ctx, specs, refreshes)
+        ContextLifecycle::new(Arc::new(cfg.clone()), Arc::new(mux)).add_repos(ctx, specs, refreshes)
     }
 
     /// A test config with the repo `origin` registered and the context
@@ -1008,8 +1008,8 @@ mod tests {
         assert!(err.to_string().contains(".deleting"));
     }
 
-    fn lifecycle(env: &TestEnv, mux: &FakeMux) -> Lifecycle {
-        Lifecycle::new(Arc::new(env.cfg.clone()), Arc::new(mux.clone()))
+    fn lifecycle(env: &TestEnv, mux: &FakeMux) -> ContextLifecycle {
+        ContextLifecycle::new(Arc::new(env.cfg.clone()), Arc::new(mux.clone()))
     }
 
     /// A context with a session, and one more context with a session.
