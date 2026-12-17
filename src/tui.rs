@@ -387,8 +387,7 @@ impl CtxTui {
         let mut ctxs = contexts::list_contexts(&self.cfg);
         // Pin the attached context on top: switching sessions with the
         // multiplexer's own keys leaves no mark, so recency alone may miss it.
-        let lifecycle = &self.lifecycle;
-        let current = ctxs.iter().position(|c| lifecycle.is_current(c));
+        let current = self.lifecycle.current(&ctxs);
         if let Some(index) = current {
             let ctx = ctxs.remove(index);
             ctxs.insert(0, ctx);

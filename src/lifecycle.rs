@@ -202,9 +202,14 @@ impl ContextLifecycle {
         }
     }
 
-    /// Whether this process runs inside the context's session.
-    pub fn is_current(&self, ctx: &Context) -> bool {
-        self.mux.is_current(&ctx.dir_name())
+    /// Which of the contexts has the session this process runs inside.
+    pub fn current(&self, ctxs: &[Context]) -> Option<usize> {
+        let keys: Vec<String> = ctxs.iter().map(Context::dir_name).collect();
+        self.mux.current(&keys)
+    }
+
+    fn is_current(&self, key: &str) -> bool {
+        self.mux.current(&[key.to_string()]).is_some()
     }
 
     fn enter(&self, ctx: &Context, launch: Launch) -> Result<()> {
@@ -246,7 +251,7 @@ impl ContextLifecycle {
     pub fn archive(&self, ctx: &Context) -> Result<()> {
         contexts::archive_context(ctx)?;
         if self.mux.exists(&ctx.dir_name()) {
-            if self.mux.is_current(&ctx.dir_name()) {
+            if self.is_current(&ctx.dir_name()) {
                 self.switch_away(ctx);
             }
             // Kill last: killing our own session ends this process, so
@@ -278,7 +283,7 @@ impl ContextLifecycle {
         let Deletion { ctx, doomed } = deletion;
         let key = ctx.dir_name();
         let session = self.mux.exists(&key);
-        let own = session && self.mux.is_current(&key);
+        let own = session && self.is_current(&key);
         // End another session first, so that nothing in it writes into the
         // directory while it is deleted.
         let killed = if session && !own {
