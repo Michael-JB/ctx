@@ -284,6 +284,7 @@ impl CtxTui {
         ];
         contexts_headers.extend(status_names);
         let mut contexts = PanelTable::new(contexts_headers);
+        contexts.label = Some(0);
         contexts.shared = std::iter::once(0)
             .chain(
                 cfg.status
@@ -1986,7 +1987,11 @@ mod tests {
     }
 
     fn render_buffer(app: &mut CtxTui) -> Buffer {
-        let area = Rect::new(0, 0, 100, 30);
+        render_buffer_at(app, 100)
+    }
+
+    fn render_buffer_at(app: &mut CtxTui, width: u16) -> Buffer {
+        let area = Rect::new(0, 0, width, 30);
         let mut buffer = Buffer::empty(area);
         app.render(area, &mut buffer);
         buffer
@@ -2635,6 +2640,51 @@ mod tests {
         assert!(line("origin").starts_with("one "), "{screen}");
         // The name is shown once: the second row leaves its cell blank.
         assert!(line("tool").starts_with("  "), "{screen}");
+    }
+
+    #[test]
+    fn a_bracket_ties_a_context_s_rows_to_its_name() {
+        let (env, _origin) = registered();
+        let ctx = two_repo_context(&env, "one");
+        let lib = make_origin(env.root(), "lib", false);
+        repos::add_repo(&env.cfg, &lib.to_string_lossy(), None).unwrap();
+        checkout::clone(&env.cfg, "lib", &ctx.path.join("lib"), "one", None, None).unwrap();
+        let mut app = app(&env.cfg, FakeMux::default());
+        app.drain_idle();
+
+        let screen = render(&mut app);
+        let lines: Vec<Vec<char>> = screen.lines().map(|line| line.chars().collect()).collect();
+        let column = |needle: &str| {
+            let needle: Vec<char> = needle.chars().collect();
+            lines
+                .iter()
+                .find_map(|line| line.windows(needle.len()).position(|w| w == needle))
+                .unwrap_or_else(|| panic!("no {needle:?} in:\n{screen}"))
+        };
+        let pieces = ["┬", "├", "└"].map(column);
+        assert!(pieces.iter().all(|x| *x == pieces[0]), "{screen}");
+        assert_eq!(column("one ─"), column("NAME"), "{screen}");
+        let repo = column("REPO");
+        for name in ["origin", "tool", "lib"] {
+            assert_eq!(column(&format!("  {name}")) + 2, repo, "{screen}");
+        }
+    }
+
+    #[test]
+    fn a_squeezed_table_keeps_its_columns_apart() {
+        let (env, _origin) = registered();
+        two_repo_context(&env, "one-with-a-long-name");
+        let mut app = app(&env.cfg, FakeMux::default());
+        app.drain_idle();
+
+        let screen = buffer_text(&render_buffer_at(&mut app, 35));
+        let line = screen
+            .lines()
+            .find(|line| line.contains("tool"))
+            .unwrap_or_else(|| panic!("no tool row in:\n{screen}"));
+        assert!(line.contains("tool  "), "{screen}");
+        // The squeeze cuts the whole bracket, not just its top.
+        assert!(!screen.contains('┬') && !line.contains('└'), "{screen}");
     }
 
     #[test]

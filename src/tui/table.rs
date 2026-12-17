@@ -59,11 +59,23 @@ pub(super) struct TableRow {
     pub(super) dim: bool,
 }
 
+/// Where a row sits in a group of several rows, for the bracket that ties
+/// the group's rows to its first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Bracket {
+    Top,
+    Middle,
+    Bottom,
+}
+
 /// A panel's table: keyed rows plus a cursor, ratatui-agnostic for tests.
 pub(super) struct PanelTable {
     pub(super) headers: Vec<String>,
     // The columns a group's rows share, shown on its first row only.
     pub(super) shared: Vec<usize>,
+    // The column naming a group, where a bracket ties the group's rows
+    // together.
+    pub(super) label: Option<usize>,
     pub(super) rows: Vec<TableRow>,
     pub(super) cursor: usize,
     pub(super) view: TableState,
@@ -76,6 +88,7 @@ impl PanelTable {
         PanelTable {
             headers,
             shared: Vec::new(),
+            label: None,
             rows: Vec::new(),
             cursor: 0,
             view: TableState::default(),
@@ -114,6 +127,27 @@ impl PanelTable {
             start -= 1;
         }
         start
+    }
+
+    /// Whether any group spans several rows.
+    pub(super) fn has_multi_row_groups(&self) -> bool {
+        (0..self.rows.len()).any(|row| self.bracket(row).is_some())
+    }
+
+    /// The bracket piece of `row`, if its group spans several rows.
+    pub(super) fn bracket(&self, row: usize) -> Option<Bracket> {
+        let group = &self.rows[row].group;
+        let continues = row > 0 && self.rows[row - 1].group == *group;
+        let continued = self
+            .rows
+            .get(row + 1)
+            .is_some_and(|next| next.group == *group);
+        match (continues, continued) {
+            (false, false) => None,
+            (false, true) => Some(Bracket::Top),
+            (true, true) => Some(Bracket::Middle),
+            (true, false) => Some(Bracket::Bottom),
+        }
     }
 
     /// Whether `row` belongs to the group under the cursor.
@@ -176,5 +210,44 @@ pub(super) fn update_cell(rows: &mut [TableRow], key: &str, column: usize, cell:
         && let Some(slot) = row.cells.get_mut(column)
     {
         *slot = cell;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bracket_spans_each_group_of_several_rows() {
+        let mut table = PanelTable::new(vec!["NAME".to_string()]);
+        for (key, group) in [
+            ("a", "a"),
+            ("b", "b"),
+            ("b/x", "b"),
+            ("b/y", "b"),
+            ("c", "c"),
+            ("c/x", "c"),
+        ] {
+            table.add_row(key, Vec::new()).group = group.to_string();
+        }
+        let pieces: Vec<_> = (0..table.row_count())
+            .map(|row| table.bracket(row))
+            .collect();
+        use Bracket::*;
+        assert_eq!(
+            pieces,
+            [
+                None,
+                Some(Top),
+                Some(Middle),
+                Some(Bottom),
+                Some(Top),
+                Some(Bottom)
+            ]
+        );
+        assert!(table.has_multi_row_groups());
+
+        table.rows.truncate(2);
+        assert!(!table.has_multi_row_groups());
     }
 }
