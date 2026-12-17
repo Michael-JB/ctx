@@ -11,8 +11,12 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::bindings::panel_bindings;
 use super::checklist::ChecklistLine;
-use super::table::Bracket;
+use super::table::{Bracket, MIN_COLUMN_WIDTH, fit_widths};
 use super::{CtxTui, Modal, Panel, PromptKind, SPINNER_FRAMES};
+
+const COLUMN_SPACING: usize = 2;
+// The top row's " ─┬" after the longest label.
+const BRACKET_WIDTH: usize = 3;
 
 impl CtxTui {
     pub fn render(&mut self, area: Rect, buffer: &mut ratatui::buffer::Buffer) {
@@ -87,10 +91,19 @@ impl CtxTui {
             }
         }
         let label = table.label.filter(|_| table.has_multi_row_groups());
+        let mut minimums = vec![MIN_COLUMN_WIDTH; columns];
         if let Some(column) = label {
-            // Room for " ─┬" after the longest label.
-            widths[column] += 3;
+            widths[column] += BRACKET_WIDTH;
+            minimums[column] += BRACKET_WIDTH;
         }
+        fit_widths(
+            &mut widths,
+            &minimums,
+            inner.width as usize,
+            COLUMN_SPACING,
+            &table.give_way,
+        );
+        let shown = |column: &usize| widths[*column] > 0;
         // Structure, not emphasis: muted whether or not the panel has focus.
         let bracket_style = Style::default().fg(theme_color(&theme.border_inactive));
         let foreground = theme_color(&theme.foreground);
@@ -98,7 +111,9 @@ impl CtxTui {
             table
                 .headers
                 .iter()
-                .map(|header| TableCell::from(header.as_str())),
+                .enumerate()
+                .filter(|(column, _)| shown(column))
+                .map(|(_, header)| TableCell::from(header.as_str())),
         )
         .style(Style::default().fg(foreground).bold());
         let mut base = Style::default().fg(foreground);
@@ -129,22 +144,33 @@ impl CtxTui {
                 };
                 let bracket = table.bracket(index);
                 let continues = matches!(bracket, Some(Bracket::Middle | Bracket::Bottom));
-                Row::new(row.cells.iter().enumerate().map(|(column, cell)| {
-                    let mut style = base;
-                    if let Some(name) = cell.style {
-                        style = style.patch(status_style(name));
-                    }
-                    let text = cell.text_at(now);
-                    if Some(column) == label
-                        && let Some(bracket) = bracket
-                    {
-                        return label_cell(text, style, bracket, widths[column], bracket_style);
-                    }
-                    if continues && table.shared.contains(&column) {
-                        return TableCell::from("");
-                    }
-                    TableCell::from(text).style(style)
-                }))
+                let cells = row.cells.iter().enumerate();
+                Row::new(
+                    cells
+                        .filter(|(column, _)| shown(column))
+                        .map(|(column, cell)| {
+                            let mut style = base;
+                            if let Some(name) = cell.style {
+                                style = style.patch(status_style(name));
+                            }
+                            let text = cell.text_at(now);
+                            if Some(column) == label
+                                && let Some(bracket) = bracket
+                            {
+                                return label_cell(
+                                    text,
+                                    style,
+                                    bracket,
+                                    widths[column],
+                                    bracket_style,
+                                );
+                            }
+                            if continues && table.shared.contains(&column) {
+                                return TableCell::from("");
+                            }
+                            TableCell::from(text).style(style)
+                        }),
+                )
                 .style(if grouped { highlight } else { Style::default() })
             })
             .collect();
@@ -155,11 +181,12 @@ impl CtxTui {
             rows,
             widths
                 .iter()
+                .filter(|width| **width > 0)
                 .map(|width| Constraint::Length(*width as u16))
                 .collect::<Vec<_>>(),
         )
         .header(header)
-        .column_spacing(2)
+        .column_spacing(COLUMN_SPACING as u16)
         .row_highlight_style(highlight);
         ratatui::widgets::StatefulWidget::render(widget, inner, buffer, &mut table.view);
     }
@@ -415,7 +442,7 @@ impl CtxTui {
 }
 
 /// A group's label cell with its piece of the bracket. Every piece ends at
-/// the column's last character, so a squeezed column cuts them alike.
+/// the column's last character, so the pieces line up at any width.
 fn label_cell(
     text: String,
     style: Style,
@@ -425,12 +452,28 @@ fn label_cell(
 ) -> TableCell<'static> {
     let (text, piece) = match bracket {
         Bracket::Top => {
+            // A squeezed label gives way to the bracket.
+            let room = width.saturating_sub(BRACKET_WIDTH);
+            let mut used = 0;
+            let text: String = text
+                .chars()
+                .take_while(|c| {
+                    used += c.width().unwrap_or(0);
+                    used <= room
+                })
+                .collect();
             let fill = width.saturating_sub(text.width() + 2);
             let leader = format!(" {}┬", "─".repeat(fill));
             (text, leader)
         }
-        Bracket::Middle => (String::new(), format!("{}├", " ".repeat(width - 1))),
-        Bracket::Bottom => (String::new(), format!("{}└", " ".repeat(width - 1))),
+        Bracket::Middle => (
+            String::new(),
+            format!("{}├", " ".repeat(width.saturating_sub(1))),
+        ),
+        Bracket::Bottom => (
+            String::new(),
+            format!("{}└", " ".repeat(width.saturating_sub(1))),
+        ),
     };
     // The label keeps its row's style, which the bracket must not pick up.
     TableCell::from(Line::from(vec![

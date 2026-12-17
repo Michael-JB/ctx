@@ -48,8 +48,10 @@ const SPINNER_FRAMES: [char; 4] = ['|', '/', '-', '\\'];
 
 const STATUS_POLL_SECONDS: f64 = 2.0;
 
-// Where the contexts panel's STATUS column sits; the configured status
-// columns follow it.
+// The contexts panel's columns. The configured status columns follow STATUS.
+const NAME_COLUMN: usize = 0;
+const REPO_COLUMN: usize = 1;
+const BRANCH_COLUMN: usize = 2;
 const STATUS_COLUMN: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -284,8 +286,13 @@ impl CtxTui {
         ];
         contexts_headers.extend(status_names);
         let mut contexts = PanelTable::new(contexts_headers);
-        contexts.label = Some(0);
-        contexts.shared = std::iter::once(0)
+        contexts.label = Some(NAME_COLUMN);
+        // Branch first, then statuses from the right, then repo, then name.
+        contexts.give_way = std::iter::once(BRANCH_COLUMN)
+            .chain((STATUS_COLUMN..=STATUS_COLUMN + cfg.status.len()).rev())
+            .chain([REPO_COLUMN, NAME_COLUMN])
+            .collect();
+        contexts.shared = std::iter::once(NAME_COLUMN)
             .chain(
                 cfg.status
                     .iter()
@@ -2645,20 +2652,23 @@ mod tests {
     #[test]
     fn a_bracket_lines_up_after_a_wide_character_name() {
         let (env, _origin) = registered();
-        two_repo_context(&env, "日本語");
+        two_repo_context(&env, "日本語日本語x");
         let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
 
-        let buffer = render_buffer(&mut app);
-        let find = |symbol: &str| {
-            (0..buffer.area.height)
-                .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
-                .find(|at| buffer[*at].symbol() == symbol)
-                .map(|(x, _)| x)
-        };
-        let screen = buffer_text(&buffer);
-        assert!(find("┬").is_some(), "{screen}");
-        assert_eq!(find("┬"), find("└"), "{screen}");
+        // Narrow widths cut the name, wide characters included.
+        for width in 0..=100 {
+            let buffer = render_buffer_at(&mut app, width);
+            let find = |symbol: &str| {
+                (0..buffer.area.height)
+                    .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+                    .find(|at| buffer[*at].symbol() == symbol)
+                    .map(|(x, _)| x)
+            };
+            let screen = buffer_text(&buffer);
+            assert!(width < 100 || find("┬").is_some(), "{screen}");
+            assert_eq!(find("┬"), find("└"), "{screen}");
+        }
     }
 
     #[test]
@@ -2690,20 +2700,80 @@ mod tests {
     }
 
     #[test]
-    fn a_squeezed_table_keeps_its_columns_apart() {
+    fn columns_give_way_branch_first_then_statuses_from_the_right() {
+        let (env, _origin) = registered();
+        let mut cfg = env.cfg.clone();
+        let column = |name: &str| StatusColumn {
+            name: name.to_string(),
+            source: crate::config::StatusSource::Command("echo hi".to_string()),
+            interval: None,
+        };
+        cfg.status = vec![column("first"), column("second")];
+        let mut app = app(&cfg, FakeMux::default());
+
+        let headers = ["NAM", "REP", "BRA", "STA", "FIR", "SEC"];
+        let mut gone = Vec::new();
+        for width in (0..=100).rev() {
+            let screen = buffer_text(&render_buffer_at(&mut app, width));
+            // The contexts panel's header, just under its top border.
+            let header = screen.lines().nth(1).unwrap_or_default();
+            for name in headers {
+                if !header.contains(name) && !gone.contains(&name) {
+                    gone.push(name);
+                }
+            }
+        }
+        assert_eq!(gone, ["BRA", "SEC", "FIR", "STA", "REP", "NAM"]);
+    }
+
+    #[test]
+    fn a_narrow_table_drops_the_branch_before_the_name() {
         let (env, _origin) = registered();
         two_repo_context(&env, "one-with-a-long-name");
         let mut app = app(&env.cfg, FakeMux::default());
         app.drain_idle();
 
         let screen = buffer_text(&render_buffer_at(&mut app, 35));
-        let line = screen
-            .lines()
-            .find(|line| line.contains("tool"))
-            .unwrap_or_else(|| panic!("no tool row in:\n{screen}"));
-        assert!(line.contains("tool  "), "{screen}");
-        // The squeeze cuts the whole bracket, not just its top.
-        assert!(!screen.contains('┬') && !line.contains('└'), "{screen}");
+        assert!(!screen.contains("BRANCH"), "{screen}");
+        assert!(
+            screen.contains("one-with-a-long-name ─┬  origin"),
+            "{screen}"
+        );
+        assert!(screen.contains("└  tool"), "{screen}");
+
+        // Squeezed in turn, the name keeps its bracket.
+        let screen = buffer_text(&render_buffer_at(&mut app, 20));
+        assert!(!screen.contains("REPO"), "{screen}");
+        assert!(screen.contains("one-with-a-long ─┬"), "{screen}");
+        assert!(screen.contains('└'), "{screen}");
+    }
+
+    #[test]
+    fn a_partly_squeezed_column_stays_under_its_header() {
+        let (env, _origin) = registered();
+        two_repo_context(&env, "one-with-a-long-name");
+        let mut app = app(&env.cfg, FakeMux::default());
+        app.drain_idle();
+
+        let position =
+            |line: &str, needle: &str| line.find(needle).map(|at| line[..at].chars().count());
+        let mut squeezed = 0;
+        for width in 0..=80 {
+            let screen = buffer_text(&render_buffer_at(&mut app, width));
+            let header = screen.lines().find(|line| line.contains("NAME"));
+            let tool = screen.lines().find(|line| line.contains("tool"));
+            let (Some(header), Some(tool)) = (header, tool) else {
+                continue;
+            };
+            let Some(branch) = position(header, "BRA") else {
+                continue;
+            };
+            if !header.contains("BRANCH") {
+                squeezed += 1;
+            }
+            assert_eq!(Some(branch), position(tool, "one"), "{screen}");
+        }
+        assert!(squeezed > 0, "no width squeezed BRANCH");
     }
 
     #[test]
