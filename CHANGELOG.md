@@ -1,5 +1,50 @@
 # Changelog
 
+## [3.0.0](https://github.com/Michael-JB/ctx/compare/v2.14.0...v3.0.0) (2026-12-17)
+
+
+### ⚠ BREAKING CHANGES
+
+* `ctx new` takes the name first and repos with `-r`; `-b` and `ctx scratch` are removed
+* a context is now a directory `<contexts_dir>/<name>/` with one checkout per repo
+
+### Features
+
+* a context is a directory with one checkout per repo ([9708d8f](https://github.com/Michael-JB/ctx/commit/9708d8f46087145e89e484efc6dc1ec43e9934da))
+* ctx add adds repos to an existing context ([f2484af](https://github.com/Michael-JB/ctx/commit/f2484af5ee0a230e087c0973ee80b2f28f2665f5))
+* ctx new takes a name and any number of repos ([ed99ed1](https://github.com/Michael-JB/ctx/commit/ed99ed1fb09ecffda0c7a5a557292031e003a270))
+* CTX_CONFIG selects the config file ([e29a4fe](https://github.com/Michael-JB/ctx/commit/e29a4fed6219bb59b45902d853af79f90d3b7b08))
+* panes with `scope = "repo"` run in a checkout you select ([4a771a9](https://github.com/Michael-JB/ctx/commit/4a771a95228711d1f81252659896cfea8b720773))
+* per-repo environment files, loaded in every context that has the repo ([17eedfd](https://github.com/Michael-JB/ctx/commit/17eedfdf6a07ec18cb611dda5afec381dd6b0aac))
+* renaming a context keeps its session running ([a81f870](https://github.com/Michael-JB/ctx/commit/a81f8701571756b55dbd84367248d975d6de745b))
+* several repos can be default repos ([3b3ed90](https://github.com/Michael-JB/ctx/commit/3b3ed90c55d47f94a57e3787c187d1b692a5218a))
+* the github status builtin is named pr ([a675ef5](https://github.com/Michael-JB/ctx/commit/a675ef5e64e45277080e0a59e3022294090b1121))
+* unknown config keys are rejected everywhere ([041cc8b](https://github.com/Michael-JB/ctx/commit/041cc8b8514672422566e4dfbb2e4ed923089a53))
+
+
+### Bug Fixes
+
+* `ctx archive` and `ctx rm` in the context's own session move the client to another context ([6c6fb61](https://github.com/Michael-JB/ctx/commit/6c6fb61bd3bbc8dc3e32de12dd766c595048fb8d))
+* a new session no longer shows the agent status of a dead one ([a2a0fbb](https://github.com/Michael-JB/ctx/commit/a2a0fbbbe7156a6e105e9230ef1ba4ebe1b7fdac))
+* emptying or pruning the archive ends a session an archived context still has ([f146586](https://github.com/Michael-JB/ctx/commit/f146586788c91ad587226d78a6987a6cccc3d39c))
+* pane launcher scripts no longer pile up in the temp directory ([45af397](https://github.com/Michael-JB/ctx/commit/45af39793e67a5f05230720a88d99e1422526804))
+* the github status column no longer asks GitHub about a GitLab repo ([e17277b](https://github.com/Michael-JB/ctx/commit/e17277b0be4fddc5756ce2372e51dd19067950de))
+* the pr status column keeps to its time limit ([b6b3e3b](https://github.com/Michael-JB/ctx/commit/b6b3e3b8d4f00e8979a52916c1ba2569d524cd05))
+* the TUI no longer offers a plain delete when it cannot check for unsaved work ([8635baa](https://github.com/Michael-JB/ctx/commit/8635baa09405fff54ae2fcc556462b30ffac3a7f))
+
+
+### Upgrade Notes
+
+* ensure `archive_dir` is removed from your config after running `ctx migrate`; archived contexts now stay in `contexts_dir` ([e719d4f](https://github.com/Michael-JB/ctx/commit/e719d4fefad7c45a4058e789f0d800065d2aa0a1))
+* ensure all ctx sessions are closed, then run `ctx migrate` once ([9708d8f](https://github.com/Michael-JB/ctx/commit/9708d8f46087145e89e484efc6dc1ec43e9934da))
+* ensure custom agent status hooks write to `<contexts_dir>/<name>/.ctx/agent-status` instead of the checkout's `.git/agent-status` ([9708d8f](https://github.com/Michael-JB/ctx/commit/9708d8f46087145e89e484efc6dc1ec43e9934da))
+* ensure each `<contexts_dir>/<repo>/.envrc` (after `ctx migrate`: `<contexts_dir>/.legacy/<repo>/.envrc`) is rewritten as `~/.config/ctx/env/<repo>.sh` with plain `export` lines, and add `[ -f "$CTX_ENV" ] && . "$CTX_ENV"` to your shell rc ([17eedfd](https://github.com/Michael-JB/ctx/commit/17eedfdf6a07ec18cb611dda5afec381dd6b0aac))
+* ensure layout panes that need a repo (e.g. `lazygit`) set `scope = "repo"` ([4a771a9](https://github.com/Michael-JB/ctx/commit/4a771a95228711d1f81252659896cfea8b720773))
+* ensure scripts call `ctx new [name] -r <repo>[@<branch>]` instead of `ctx new <repo> [name] [-b <branch>]`, and `ctx new [name] --no-defaults` instead of `ctx scratch [name]` ([ed99ed1](https://github.com/Michael-JB/ctx/commit/ed99ed1fb09ecffda0c7a5a557292031e003a270))
+* ensure status columns say builtin = "pr" where they said builtin = "github". ([a675ef5](https://github.com/Michael-JB/ctx/commit/a675ef5e64e45277080e0a59e3022294090b1121))
+* ensure you create contexts in the TUI with `n`, which now opens a repo checklist; `s`, `N` and enter on a repo are removed ([e27bcf9](https://github.com/Michael-JB/ctx/commit/e27bcf93f97e0a6b2ea01c0ac072c982e15c1641))
+* ensure your config has no unknown keys, because ctx now refuses to start with one. ([041cc8b](https://github.com/Michael-JB/ctx/commit/041cc8b8514672422566e4dfbb2e4ed923089a53))
+
 ## [2.14.0](https://github.com/Michael-JB/ctx/compare/v2.13.3...v2.14.0) (2026-11-16)
 
 
