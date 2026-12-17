@@ -384,7 +384,7 @@ impl CtxTui {
         let blanks = 1 + self.cfg.status.len();
         let now = SystemTime::now();
         self.contexts.clear();
-        let mut ctxs = contexts::list_contexts(&self.cfg);
+        let (mut ctxs, archived) = contexts::list_live_and_archived(&self.cfg);
         // Pin the attached context on top: switching sessions with the
         // multiplexer's own keys leaves no mark, so recency alone may miss it.
         let current = self.lifecycle.current(&ctxs);
@@ -419,7 +419,6 @@ impl CtxTui {
         }
         self.repos.clear();
         let defaults = repos::default_repos(&self.cfg);
-        let archived = contexts::list_archived(&self.cfg);
         // Repos by their most recently touched context, archived ones too.
         let mut latest: HashMap<&str, SystemTime> = HashMap::new();
         for ctx in ctxs.iter().chain(&archived) {
