@@ -1,5 +1,12 @@
 # Changelog
 
+## [3.0.1](https://github.com/Michael-JB/ctx/compare/v3.0.0...v3.0.1) (2026-12-17)
+
+
+### Performance Improvements
+
+* the TUI opens faster with many contexts and repos ([7009c0c](https://github.com/Michael-JB/ctx/commit/7009c0cb2b863461c3da91e6a49bf6724ea6eed2))
+
 ## [3.0.0](https://github.com/Michael-JB/ctx/compare/v2.14.0...v3.0.0) (2026-12-17)
 
 

@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "ctx-tui"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "clap",
  "libc",
