@@ -24,7 +24,6 @@ use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
 use crate::errors::Result as CtxResult;
 use crate::lifecycle::{self, Lifecycle};
-use crate::multiplexer::Multiplexer;
 use crate::proc::carry_env;
 use crate::{checkout, forge, repos, status};
 
@@ -208,8 +207,8 @@ pub enum Event {
 }
 
 pub struct CtxTui {
-    cfg: Config,
-    mux: Arc<dyn Multiplexer>,
+    cfg: Arc<Config>,
+    lifecycle: Lifecycle,
     exit_on_open: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -261,21 +260,20 @@ fn report_done(tx: &Sender<Event>, alert: Option<String>) {
 /// the rest to the startup sweep.
 fn report_begun(
     tx: &Sender<Event>,
-    cfg: &Config,
-    mux: &Arc<dyn Multiplexer>,
+    lifecycle: &Lifecycle,
     begun: CtxResult<Vec<lifecycle::Deletion>>,
 ) {
     report_done(tx, begun.as_ref().err().map(|err| err.to_string()));
     for deletion in begun.unwrap_or_default() {
-        let (cfg, mux) = (cfg.clone(), mux.clone());
+        let lifecycle = lifecycle.clone();
         spawn_worker(move || {
-            let _ = Lifecycle::new(&cfg, mux.as_ref()).finish_delete(deletion, || {});
+            let _ = lifecycle.finish_delete(deletion, || {});
         });
     }
 }
 
 impl CtxTui {
-    pub fn new(cfg: Config, mux: Arc<dyn Multiplexer>, exit_on_open: bool) -> CtxTui {
+    pub fn new(cfg: Arc<Config>, lifecycle: Lifecycle, exit_on_open: bool) -> CtxTui {
         let (tx, rx) = std::sync::mpsc::channel();
         let status_names: Vec<String> = cfg.status.iter().map(|s| s.name.to_uppercase()).collect();
         let mut contexts_headers = vec![
@@ -299,7 +297,7 @@ impl CtxTui {
         let intervals = 1 + cfg.status.len();
         CtxTui {
             cfg,
-            mux,
+            lifecycle,
             exit_on_open,
             tx,
             rx,
@@ -389,7 +387,7 @@ impl CtxTui {
         let mut ctxs = contexts::list_contexts(&self.cfg);
         // Pin the attached context on top: switching sessions with the
         // multiplexer's own keys leaves no mark, so recency alone may miss it.
-        let lifecycle = Lifecycle::new(&self.cfg, self.mux.as_ref());
+        let lifecycle = &self.lifecycle;
         let current = ctxs.iter().position(|c| lifecycle.is_current(c));
         if let Some(index) = current {
             let ctx = ctxs.remove(index);
@@ -1039,17 +1037,15 @@ impl CtxTui {
     }
 
     fn open(&mut self, ctx: Context) {
-        if !self.mux.can_open_in_place() {
+        if !self.lifecycle.opens_in_place() {
             self.outcome = Some(Request::Open { name: ctx.name });
             self.quit = true;
             return;
         }
         let mut unarchived = false;
-        let opened = Lifecycle::new(&self.cfg, self.mux.as_ref()).open(
-            &ctx,
-            lifecycle::Launch::Resume,
-            || unarchived = true,
-        );
+        let opened = self
+            .lifecycle
+            .open(&ctx, lifecycle::Launch::Resume, || unarchived = true);
         // The context left the Archived panel, even if opening then failed.
         if unarchived {
             self.reload();
@@ -1125,16 +1121,11 @@ impl CtxTui {
             .map(|repo| lifecycle::RepoSpec { repo, base: None })
             .collect();
         self.start_busy(Panel::Contexts);
-        let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         self.workers += 1;
-        let mux = self.mux.clone();
+        let lifecycle = self.lifecycle.clone();
         spawn_worker(move || {
-            let added = Lifecycle::new(&cfg, mux.as_ref()).add_repos(
-                &ctx,
-                &specs,
-                &lifecycle::Refreshes::new(),
-            );
+            let added = lifecycle.add_repos(&ctx, &specs, &lifecycle::Refreshes::new());
             let _ = tx.send(Event::Worker(WorkerDone {
                 reload: true,
                 finish_busy: true,
@@ -1149,7 +1140,7 @@ impl CtxTui {
     fn new_with(&mut self, repos: Vec<String>) {
         // Only a create that runs in this process can use the refreshes.
         // A create that exits to the CLI fetches on its own.
-        if self.mux.can_open_in_place() {
+        if self.lifecycle.opens_in_place() {
             for repo in &repos {
                 self.prefetch(repo);
             }
@@ -1288,18 +1279,16 @@ impl CtxTui {
         specs: Vec<lifecycle::RepoSpec>,
         name: String,
     ) {
-        if !self.mux.can_open_in_place() {
+        if !self.lifecycle.opens_in_place() {
             // Only free the name here; deleting the files can take long.
             let replace = match replace {
-                Some(existing) => {
-                    match Lifecycle::new(&self.cfg, self.mux.as_ref()).begin_delete(&existing) {
-                        Ok(deletion) => Some(deletion),
-                        Err(err) => {
-                            self.alert(err.to_string());
-                            return;
-                        }
+                Some(existing) => match self.lifecycle.begin_delete(&existing) {
+                    Ok(deletion) => Some(deletion),
+                    Err(err) => {
+                        self.alert(err.to_string());
+                        return;
                     }
-                }
+                },
                 None => None,
             };
             self.outcome = Some(Request::New {
@@ -1312,13 +1301,11 @@ impl CtxTui {
         }
         let refreshes = self.prefetch.clone();
         self.start_busy(Panel::Contexts);
-        let cfg = self.cfg.clone();
-        let mux = self.mux.clone();
+        let lifecycle = self.lifecycle.clone();
         let tx = self.tx.clone();
         let exit_on_open = self.exit_on_open;
         self.workers += 1;
         spawn_worker(move || {
-            let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
             if let Some(existing) = replace
                 && let Err(err) = lifecycle.delete(&existing)
             {
@@ -1556,36 +1543,32 @@ impl CtxTui {
             } => self.create_over(Some(existing), specs, name),
             ConfirmKind::EmptyArchive => {
                 self.start_busy(Panel::Archived);
-                let cfg = self.cfg.clone();
-                let mux = self.mux.clone();
+                let lifecycle = self.lifecycle.clone();
                 let tx = self.tx.clone();
                 self.workers += 1;
                 spawn_worker(move || {
-                    let begun = Lifecycle::new(&cfg, mux.as_ref()).begin_empty_archive();
-                    report_begun(&tx, &cfg, &mux, begun);
+                    let begun = lifecycle.begin_empty_archive();
+                    report_begun(&tx, &lifecycle, begun);
                 });
             }
             ConfirmKind::Prune => {
                 self.start_busy(Panel::Archived);
-                let cfg = self.cfg.clone();
-                let mux = self.mux.clone();
+                let lifecycle = self.lifecycle.clone();
                 let tx = self.tx.clone();
                 self.workers += 1;
                 spawn_worker(move || {
-                    let begun = Lifecycle::new(&cfg, mux.as_ref()).begin_prune(SystemTime::now());
-                    report_begun(&tx, &cfg, &mux, begun);
+                    let begun = lifecycle.begin_prune(SystemTime::now());
+                    report_begun(&tx, &lifecycle, begun);
                 });
             }
             ConfirmKind::ArchiveStale(stale) => {
                 self.start_busy(Panel::Contexts);
-                let cfg = self.cfg.clone();
-                let mux = self.mux.clone();
+                let lifecycle = self.lifecycle.clone();
                 let tx = self.tx.clone();
                 self.workers += 1;
                 spawn_worker(move || {
                     // Keep going past a failure so one bad context does not
                     // hold the rest back; report every failure together.
-                    let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
                     let failures: Vec<String> = stale
                         .iter()
                         .filter_map(|ctx| {
@@ -1640,23 +1623,20 @@ impl CtxTui {
     }
 
     fn archive_worker(&mut self, ctx: Context) {
-        let cfg = self.cfg.clone();
-        let mux = self.mux.clone();
+        let lifecycle = self.lifecycle.clone();
         let tx = self.tx.clone();
         self.workers += 1;
         spawn_worker(move || {
-            let archived = Lifecycle::new(&cfg, mux.as_ref()).archive(&ctx);
+            let archived = lifecycle.archive(&ctx);
             report_done(&tx, archived.err().map(|err| err.to_string()));
         });
     }
 
     fn delete_worker(&mut self, ctx: Context) {
-        let cfg = self.cfg.clone();
-        let mux = self.mux.clone();
+        let lifecycle = self.lifecycle.clone();
         let tx = self.tx.clone();
         self.workers += 1;
         spawn_worker(move || {
-            let lifecycle = Lifecycle::new(&cfg, mux.as_ref());
             let deletion = match lifecycle.begin_delete(&ctx) {
                 Ok(deletion) => deletion,
                 Err(err) => return report_done(&tx, Some(err.to_string())),
@@ -1989,7 +1969,9 @@ mod tests {
     }
 
     fn app(cfg: &Config, mux: FakeMux) -> CtxTui {
-        let mut app = CtxTui::new(cfg.clone(), Arc::new(mux), false);
+        let cfg = Arc::new(cfg.clone());
+        let lifecycle = Lifecycle::new(cfg.clone(), Arc::new(mux));
+        let mut app = CtxTui::new(cfg, lifecycle, false);
         app.mount();
         app
     }
@@ -2163,7 +2145,7 @@ mod tests {
         let mut app = app(&env.cfg, FakeMux::default());
         let two = contexts::find_context(&env.cfg, "two").unwrap();
 
-        Lifecycle::new(&env.cfg, app.mux.as_ref())
+        app.lifecycle
             .open(&two, lifecycle::Launch::Resume, || {})
             .unwrap();
         app.reload();
@@ -3893,8 +3875,10 @@ mod tests {
         assert!(app.fetching.is_empty(), "a bare listing must not poll");
 
         // With one, the elapsed deadline refreshes its column.
-        let cfg = slow_status_cfg(&env);
-        let mut app = crate::tui::CtxTui::new(cfg, Arc::new(FakeMux::default()), false);
+        let cfg = Arc::new(slow_status_cfg(&env));
+        let lifecycle = Lifecycle::new(cfg.clone(), Arc::new(FakeMux::default()));
+        // `app` the helper is shadowed by the first app.
+        let mut app = crate::tui::CtxTui::new(cfg, lifecycle, false);
         app.mount();
         app.drain_idle();
         app.poll_at = vec![Instant::now() - Duration::from_secs(60); 2];
