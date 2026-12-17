@@ -36,10 +36,20 @@ pub fn clone(
     // Do not delete on failure a directory that existed before the clone.
     let preexisting = path.exists();
     let checkout = || -> Result<()> {
-        git_quiet(
-            &["clone", &mirror.to_string_lossy(), &path.to_string_lossy()],
-            None,
-        )?;
+        let args = ["clone", &mirror.to_string_lossy(), &path.to_string_lossy()];
+        // A clone hardlinks the mirror's objects, and git aborts one that
+        // races a write to them. Retrying at once races the same write.
+        let mut cloned = git_quiet(&args, None);
+        for secs in [1, 2, 4, 8] {
+            // A failed checkout leaves the clone behind; retrying can't fix it.
+            let cleaned_up = std::fs::read_dir(path).map_or(true, |mut dir| dir.next().is_none());
+            if cloned.is_ok() || !cleaned_up {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(secs));
+            cloned = git_quiet(&args, None);
+        }
+        cloned?;
         let url = repos::repo_url(cfg, repo)?;
         git_quiet(&["remote", "set-url", "origin", &url], Some(path))?;
         if fetch_base && git_quiet(&["fetch", "origin", &base], Some(path)).is_err() {
