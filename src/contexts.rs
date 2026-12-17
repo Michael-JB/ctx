@@ -205,26 +205,28 @@ fn list_all(cfg: &Config) -> Vec<Context> {
         .collect()
 }
 
-/// The live or the archived contexts, sorted by `recency` (latest first),
-/// then by name.
-fn list(cfg: &Config, archived: bool, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
-    let mut keyed: Vec<(Option<SystemTime>, Context)> = list_all(cfg)
-        .into_iter()
-        .filter(|ctx| is_archived(ctx) == archived)
-        .map(|ctx| (recency(&ctx), ctx))
-        .collect();
+/// Sort by `recency` (latest first), then by name.
+fn sorted(ctxs: Vec<Context>, recency: fn(&Context) -> Option<SystemTime>) -> Vec<Context> {
+    let mut keyed: Vec<(Option<SystemTime>, Context)> =
+        ctxs.into_iter().map(|ctx| (recency(&ctx), ctx)).collect();
     keyed.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.name.cmp(&b.1.name)));
     keyed.into_iter().map(|(_, ctx)| ctx).collect()
 }
 
+/// `list_contexts` and `list_archived`, reading the directories once.
+pub fn list_live_and_archived(cfg: &Config) -> (Vec<Context>, Vec<Context>) {
+    let (archived, live) = list_all(cfg).into_iter().partition(is_archived);
+    (sorted(live, last_touched), sorted(archived, archived_at))
+}
+
 /// All live contexts, most recently touched first.
 pub fn list_contexts(cfg: &Config) -> Vec<Context> {
-    list(cfg, false, last_touched)
+    list_live_and_archived(cfg).0
 }
 
 /// All archived contexts, most recently archived first.
 pub fn list_archived(cfg: &Config) -> Vec<Context> {
-    list(cfg, true, archived_at)
+    list_live_and_archived(cfg).1
 }
 
 /// The name a context gets for a requested one: whitespace runs become a
