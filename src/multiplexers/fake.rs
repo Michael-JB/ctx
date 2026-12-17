@@ -115,8 +115,9 @@ impl Multiplexer for FakeMux {
         self.exists(key)
     }
 
-    fn is_current(&self, key: &str) -> bool {
-        self.state().current.as_deref() == Some(key)
+    fn current(&self, keys: &[String]) -> Option<usize> {
+        let current = self.state().current.clone()?;
+        keys.iter().position(|key| *key == current)
     }
 
     fn create(&self, session: &Session) -> Result<(), MultiplexerError> {

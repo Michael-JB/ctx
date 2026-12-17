@@ -224,8 +224,9 @@ impl Multiplexer for ZellijMultiplexer {
         listing(&session_name(key)) == Listing::Live
     }
 
-    fn is_current(&self, key: &str) -> bool {
-        env_var("ZELLIJ_SESSION_NAME").as_deref() == Some(session_name(key).as_str())
+    fn current(&self, keys: &[String]) -> Option<usize> {
+        let session = env_var("ZELLIJ_SESSION_NAME")?;
+        keys.iter().position(|key| session_name(key) == session)
     }
 
     fn create(&self, spec: &Session) -> Result<(), MultiplexerError> {
@@ -352,14 +353,14 @@ mod tests {
     }
 
     #[test]
-    fn is_current_matches_the_session_env() {
+    fn current_matches_the_session_env() {
         {
             let _env = push_env("ZELLIJ_SESSION_NAME", &session_name("a"));
-            assert!(ZellijMultiplexer.is_current("a"));
+            assert_eq!(ZellijMultiplexer.current(&["a".to_string()]), Some(0));
         }
         {
             let _env = push_env("ZELLIJ_SESSION_NAME", "elsewhere");
-            assert!(!ZellijMultiplexer.is_current("a"));
+            assert_eq!(ZellijMultiplexer.current(&["a".to_string()]), None);
         }
     }
 

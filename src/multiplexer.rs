@@ -59,8 +59,8 @@ pub trait Multiplexer: Send + Sync {
     /// Whether the session with this key is running.
     fn is_running(&self, key: &str) -> bool;
 
-    /// Whether this process runs inside the session with this key.
-    fn is_current(&self, key: &str) -> bool;
+    /// Which of these keys names the session this process runs inside.
+    fn current(&self, keys: &[String]) -> Option<usize>;
 
     /// Create the session without attaching, unless it is running.
     fn create(&self, session: &Session) -> Result<(), MultiplexerError>;

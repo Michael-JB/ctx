@@ -172,13 +172,12 @@ impl Multiplexer for TmuxMultiplexer {
         self.exists(key)
     }
 
-    fn is_current(&self, key: &str) -> bool {
+    fn current(&self, keys: &[String]) -> Option<usize> {
         if !env_truthy("TMUX") {
-            return false;
+            return None;
         }
-        tmux(&["display-message", "-p", "#S"])
-            .map(|session| session == session_name(key))
-            .unwrap_or(false)
+        let session = tmux(&["display-message", "-p", "#S"]).ok()?;
+        keys.iter().position(|key| session_name(key) == session)
     }
 
     fn create(&self, session: &Session) -> Result<(), MultiplexerError> {
@@ -257,19 +256,21 @@ mod tests {
     }
 
     #[test]
-    fn is_current_is_false_outside_tmux() {
+    fn no_session_is_current_outside_tmux() {
         let _tmux_unset = push_env("TMUX", "");
 
-        assert!(!TmuxMultiplexer.is_current("a"));
+        assert_eq!(TmuxMultiplexer.current(&["a".to_string()]), None);
     }
 
     #[test]
-    fn is_current_compares_the_attached_session() {
+    fn current_is_the_attached_session() {
         let env = test_env();
         let _guard = fake_cli(env.root(), "tmux", "echo 'ctx--a'");
         let _tmux = push_env("TMUX", "/tmp/tmux-1/default,1,0");
-        assert!(TmuxMultiplexer.is_current("a"));
-        assert!(!TmuxMultiplexer.is_current("b"));
+        let keys = ["b".to_string(), "a".to_string()];
+
+        assert_eq!(TmuxMultiplexer.current(&keys), Some(1));
+        assert_eq!(TmuxMultiplexer.current(&keys[..1]), None);
     }
 
     #[test]
