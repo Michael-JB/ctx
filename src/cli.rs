@@ -529,7 +529,7 @@ fn cmd_repo(cfg: &Config, io: &mut Io, command: &RepoCommands) -> Result<i32> {
         }
         RepoCommands::List => {
             for name in repos::repo_names(cfg) {
-                let url = repos::repo_url(cfg, &name)?;
+                let url = repos::listed_url(cfg, &name)?;
                 writeln!(io.out, "{name}\t{}", repos::display_url(&url))?;
             }
         }

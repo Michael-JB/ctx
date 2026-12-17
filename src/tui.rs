@@ -445,7 +445,7 @@ impl CtxTui {
             } else {
                 name.clone()
             };
-            let url = repos::repo_url(&self.cfg, &name).unwrap_or_default();
+            let url = repos::listed_url(&self.cfg, &name).unwrap_or_default();
             self.repos.add_row(
                 &name,
                 vec![

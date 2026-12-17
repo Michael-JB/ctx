@@ -312,29 +312,20 @@ impl Refresh {
 }
 
 pub fn repo_url(cfg: &Config, name: &str) -> Result<String> {
-    let mirror = repo_path(cfg, name);
-    // Listings ask for every repo's URL; reading it saves a git run each.
-    if let Some(url) = configured_url(&mirror) {
-        return Ok(url);
-    }
-    Ok(git(&["remote", "get-url", "origin"], Some(&mirror))?)
+    Ok(git(
+        &["remote", "get-url", "origin"],
+        Some(&repo_path(cfg, name)),
+    )?)
 }
 
-/// The URL of `origin` as the bare repo's config file states it.
-fn configured_url(mirror: &Path) -> Option<String> {
-    let config = std::fs::read_to_string(mirror.join("config")).ok()?;
-    let mut in_origin = false;
-    for line in config.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_origin = line == "[remote \"origin\"]";
-        } else if in_origin
-            && let Some((key, value)) = line.split_once('=')
-            && key.trim() == "url"
-        {
-            return Some(value.trim().to_string());
-        }
+/// A repo's URL for a listing, which asks for every repo's: read from the
+/// repo's config file where that is plain to read, saving a git run. Unlike
+/// `repo_url`, git's `insteadOf` rewrites are not applied.
+pub fn listed_url(cfg: &Config, name: &str) -> Result<String> {
+    match crate::git::configured_origin(&repo_path(cfg, name)) {
+        Some(url) => Ok(url),
+        None => repo_url(cfg, name),
     }
-    None
 }
 
 pub fn default_branch(cfg: &Config, name: &str) -> Result<String> {
@@ -609,17 +600,18 @@ mod tests {
     }
 
     #[test]
-    fn configured_url_reads_origin_and_nothing_else() {
-        let dir = tempfile::tempdir().unwrap();
-        let config = "[core]\n\tbare = true\n[remote \"fork\"]\n\turl = wrong\n\
-                      [remote \"origin\"]\n\tfetch = +refs/*:refs/*\n\turl = git@host:a/b.git\n";
-        std::fs::write(dir.path().join("config"), config).unwrap();
+    fn listed_url_is_what_git_reports_for_a_url_git_quotes() {
+        // Git writes a value holding `#` in quotes.
+        let env = test_env();
+        let parent = env.root().join("a#b");
+        std::fs::create_dir(&parent).unwrap();
+        let origin = origin_repo(&parent);
+        add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
 
-        assert_eq!(
-            configured_url(dir.path()).as_deref(),
-            Some("git@host:a/b.git")
-        );
-        assert_eq!(configured_url(&dir.path().join("missing")), None);
+        let listed = listed_url(&env.cfg, "origin").unwrap();
+
+        assert_eq!(listed, repo_url(&env.cfg, "origin").unwrap());
+        assert!(listed.contains("a#b") && !listed.contains('"'), "{listed}");
     }
 
     #[test]

@@ -262,6 +262,27 @@ pub fn first_line(args: &[&str], cwd: &Path, timeout: std::time::Duration) -> Op
     crate::proc::first_line(command(args, Some(cwd)), timeout)
 }
 
+/// The URL of `origin` as the config file of the bare repo `git_dir` states
+/// it. None unless it is a plain value: one that git writes without quoting
+/// or escaping, in a section spelled the way git spells it.
+pub fn configured_origin(git_dir: &Path) -> Option<String> {
+    let config = std::fs::read_to_string(git_dir.join("config")).ok()?;
+    let mut in_origin = false;
+    for line in config.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_origin = line == "[remote \"origin\"]";
+        } else if in_origin
+            && let Some((key, value)) = line.split_once('=')
+            && key.trim() == "url"
+        {
+            let value = value.trim();
+            let plain = !value.is_empty() && !value.contains(['"', '\\', '#', ';']);
+            return plain.then(|| value.to_string());
+        }
+    }
+    None
+}
+
 /// Like `git`, but quiet: stderr is captured into the error rather than
 /// streamed, for callers that are UIs which must not be written over.
 pub fn git_quiet(args: &[&str], cwd: Option<&Path>) -> Result<String, GitError> {
@@ -531,5 +552,30 @@ mod tests {
         let origin = origin_repo(env.root());
 
         assert_eq!(fixture_git(&["log", "-1", "--format=%an"], &origin), "Test");
+    }
+
+    #[test]
+    fn configured_origin_reads_a_plain_url_of_origin_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |config: &str| std::fs::write(dir.path().join("config"), config).unwrap();
+
+        write(
+            "[core]\n\tbare = true\n[remote \"fork\"]\n\turl = wrong\n\
+             [remote \"origin\"]\n\tfetch = +refs/*:refs/*\n\turl = git@host:a/b.git\n",
+        );
+        assert_eq!(
+            configured_origin(dir.path()).as_deref(),
+            Some("git@host:a/b.git")
+        );
+
+        for unreadable in [
+            "[remote \"origin\"]\n\turl = \"/tmp/a#b\"\n",
+            "[remote \"origin\"]\n\turl = x # note\n",
+            "[Remote \"origin\"]\n\turl = x\n",
+        ] {
+            write(unreadable);
+            assert_eq!(configured_origin(dir.path()), None, "{unreadable}");
+        }
+        assert_eq!(configured_origin(&dir.path().join("missing")), None);
     }
 }
