@@ -10,6 +10,7 @@ use ratatui::widgets::{Block, BorderType, Cell as TableCell, Clear, Paragraph, R
 
 use super::bindings::panel_bindings;
 use super::checklist::ChecklistLine;
+use super::table::Bracket;
 use super::{CtxTui, Modal, Panel, PromptKind, SPINNER_FRAMES};
 
 impl CtxTui {
@@ -84,6 +85,13 @@ impl CtxTui {
                 widths[index] = widths[index].max(cell.text_at(now).chars().count());
             }
         }
+        let label = table.label.filter(|_| table.has_multi_row_groups());
+        if let Some(column) = label {
+            // Room for " ─┬" after the longest label.
+            widths[column] += 3;
+        }
+        // Structure, not emphasis: muted whether or not the panel has focus.
+        let bracket_style = Style::default().fg(theme_color(&theme.border_inactive));
         let foreground = theme_color(&theme.foreground);
         let header = Row::new(
             table
@@ -118,16 +126,23 @@ impl CtxTui {
                 } else {
                     base
                 };
-                let continues = index > 0 && table.rows[index - 1].group == row.group;
+                let bracket = table.bracket(index);
+                let continues = matches!(bracket, Some(Bracket::Middle | Bracket::Bottom));
                 Row::new(row.cells.iter().enumerate().map(|(column, cell)| {
-                    if continues && table.shared.contains(&column) {
-                        return TableCell::from("");
-                    }
                     let mut style = base;
                     if let Some(name) = cell.style {
                         style = style.patch(status_style(name));
                     }
-                    TableCell::from(cell.text_at(now)).style(style)
+                    let text = cell.text_at(now);
+                    if Some(column) == label
+                        && let Some(bracket) = bracket
+                    {
+                        return label_cell(text, style, bracket, widths[column], bracket_style);
+                    }
+                    if continues && table.shared.contains(&column) {
+                        return TableCell::from("");
+                    }
+                    TableCell::from(text).style(style)
                 }))
                 .style(if grouped { highlight } else { Style::default() })
             })
@@ -396,6 +411,31 @@ impl CtxTui {
             self.button_areas = vec![confirm_area, cancel_area];
         }
     }
+}
+
+/// A group's label cell with its piece of the bracket. Every piece ends at
+/// the column's last character, so a squeezed column cuts them alike.
+fn label_cell(
+    text: String,
+    style: Style,
+    bracket: Bracket,
+    width: usize,
+    bracket_style: Style,
+) -> TableCell<'static> {
+    let (text, piece) = match bracket {
+        Bracket::Top => {
+            let fill = width.saturating_sub(text.chars().count() + 2);
+            let leader = format!(" {}┬", "─".repeat(fill));
+            (text, leader)
+        }
+        Bracket::Middle => (String::new(), format!("{}├", " ".repeat(width - 1))),
+        Bracket::Bottom => (String::new(), format!("{}└", " ".repeat(width - 1))),
+    };
+    // The label keeps its row's style, which the bracket must not pick up.
+    TableCell::from(Line::from(vec![
+        Span::styled(text, style),
+        Span::styled(piece, bracket_style),
+    ]))
 }
 
 pub(super) fn wrapped_lines(message: &str, width: usize) -> Vec<Line<'static>> {
