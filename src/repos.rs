@@ -363,6 +363,7 @@ pub mod fixtures {
             let env = test_env();
             let origin = origin_repo(env.root());
             super::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
+            crate::proc::remove_at_exit(env.root());
             (env, origin)
         });
         let env = test_env();
