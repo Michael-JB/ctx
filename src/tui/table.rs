@@ -76,6 +76,8 @@ pub(super) struct PanelTable {
     // The column naming a group, where a bracket ties the group's rows
     // together.
     pub(super) label: Option<usize>,
+    // Columns in the order they give way when the table is too wide.
+    pub(super) give_way: Vec<usize>,
     pub(super) rows: Vec<TableRow>,
     pub(super) cursor: usize,
     pub(super) view: TableState,
@@ -89,6 +91,7 @@ impl PanelTable {
             headers,
             shared: Vec::new(),
             label: None,
+            give_way: Vec::new(),
             rows: Vec::new(),
             cursor: 0,
             view: TableState::default(),
@@ -204,6 +207,32 @@ impl PanelTable {
     }
 }
 
+// Narrower than this, a column's text is too short to read.
+pub(super) const MIN_COLUMN_WIDTH: usize = 3;
+
+/// Shrink `widths`, with `spacing` between the columns left, to fit in
+/// `available`. Columns in `order` give way first to last, each down to
+/// nothing before the next. A column narrower than its entry in `minimums`
+/// is hidden, which frees its spacing too.
+pub(super) fn fit_widths(
+    widths: &mut [usize],
+    minimums: &[usize],
+    available: usize,
+    spacing: usize,
+    order: &[usize],
+) {
+    for &column in order {
+        let shown = widths.iter().filter(|width| **width > 0).count();
+        let used = widths.iter().sum::<usize>() + spacing * shown.saturating_sub(1);
+        let excess = used.saturating_sub(available);
+        if excess == 0 {
+            return;
+        }
+        let left = widths[column].saturating_sub(excess);
+        widths[column] = if left < minimums[column] { 0 } else { left };
+    }
+}
+
 pub(super) fn update_cell(rows: &mut [TableRow], key: &str, column: usize, cell: CellValue) {
     // The row may have been deleted or archived since the fetch started.
     if let Some(row) = rows.iter_mut().find(|row| row.key == key)
@@ -249,5 +278,24 @@ mod tests {
 
         table.rows.truncate(2);
         assert!(!table.has_multi_row_groups());
+    }
+
+    #[test]
+    fn columns_give_way_in_order() {
+        let order = [2, 1, 0];
+        let fit = |available| {
+            let mut widths = [10, 8, 6];
+            fit_widths(&mut widths, &[6, 3, 3], available, 2, &order);
+            widths
+        };
+        assert_eq!(fit(28), [10, 8, 6]);
+        assert_eq!(fit(25), [10, 8, 3]);
+        // Below its minimum, the column is hidden, its spacing with it.
+        assert_eq!(fit(24), [10, 8, 0]);
+        // What one column can't give, the next does.
+        assert_eq!(fit(15), [10, 3, 0]);
+        assert_eq!(fit(9), [9, 0, 0]);
+        assert_eq!(fit(6), [6, 0, 0]);
+        assert_eq!(fit(5), [0, 0, 0]);
     }
 }
