@@ -2643,6 +2643,25 @@ mod tests {
     }
 
     #[test]
+    fn a_bracket_lines_up_after_a_wide_character_name() {
+        let (env, _origin) = registered();
+        two_repo_context(&env, "日本語");
+        let mut app = app(&env.cfg, FakeMux::default());
+        app.drain_idle();
+
+        let buffer = render_buffer(&mut app);
+        let find = |symbol: &str| {
+            (0..buffer.area.height)
+                .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+                .find(|at| buffer[*at].symbol() == symbol)
+                .map(|(x, _)| x)
+        };
+        let screen = buffer_text(&buffer);
+        assert!(find("┬").is_some(), "{screen}");
+        assert_eq!(find("┬"), find("└"), "{screen}");
+    }
+
+    #[test]
     fn a_bracket_ties_a_context_s_rows_to_its_name() {
         let (env, _origin) = registered();
         let ctx = two_repo_context(&env, "one");
