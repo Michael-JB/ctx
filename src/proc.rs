@@ -161,14 +161,20 @@ mod test_env {
         path
     }
 
-    /// The git behind macOS's /usr/bin/git. That one is a shim which looks
-    /// the real git up on every call, doubling the cost of the thousands of
-    /// calls the tests make.
+    /// The git behind macOS's /usr/bin/git, when that is the git on PATH.
+    /// It is a shim which looks the real git up on every call, and the
+    /// tests make a lot of them.
     fn real_git() -> Option<&'static Path> {
         static REAL_GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
         REAL_GIT
             .get_or_init(|| {
                 if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let on_path = std::env::split_paths(&std::env::var_os("PATH")?)
+                    .map(|dir| dir.join("git"))
+                    .find(|git| git.is_file())?;
+                if on_path != Path::new("/usr/bin/git") {
                     return None;
                 }
                 let output = Command::new("xcrun").args(["-f", "git"]).output().ok()?;
