@@ -198,11 +198,26 @@ fn stored_name(path: &Path) -> Option<String> {
 
 /// Every context, live and archived, sorted by directory.
 fn list_all(cfg: &Config) -> Vec<Context> {
-    sorted_dirs(&cfg.contexts_dir)
+    let dirs: Vec<PathBuf> = sorted_dirs(&cfg.contexts_dir)
         .into_iter()
         .filter(|dir| !dir_name(dir).ends_with(DELETING_SUFFIX))
-        .filter_map(|dir| load(&dir))
-        .collect()
+        .collect();
+    // Hundreds of archived contexts make this the slowest part of a
+    // listing, so read them on several threads.
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let per_thread = dirs.len().div_ceil(threads).max(1);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = dirs
+            .chunks(per_thread)
+            .map(|chunk| {
+                scope.spawn(|| chunk.iter().filter_map(|dir| load(dir)).collect::<Vec<_>>())
+            })
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|reader| reader.join().unwrap_or_default())
+            .collect()
+    })
 }
 
 /// Sort by `recency` (latest first), then by name.
