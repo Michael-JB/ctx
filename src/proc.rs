@@ -11,10 +11,10 @@ use std::time::Duration;
 
 /// A command for `program`.
 pub(crate) fn new_command(program: &str) -> Command {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new(program);
+    #[cfg(not(test))]
+    let cmd = Command::new(program);
     #[cfg(test)]
-    test_env::apply(&mut cmd);
+    let cmd = test_env::command(program);
     cmd
 }
 
@@ -161,11 +161,36 @@ mod test_env {
         path
     }
 
+    /// The git behind macOS's /usr/bin/git. That one is a shim which looks
+    /// the real git up on every call, doubling the cost of the thousands of
+    /// calls the tests make.
+    fn real_git() -> Option<&'static Path> {
+        static REAL_GIT: OnceLock<Option<PathBuf>> = OnceLock::new();
+        REAL_GIT
+            .get_or_init(|| {
+                if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let output = Command::new("xcrun").args(["-f", "git"]).output().ok()?;
+                let path = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+                (output.status.success() && path.is_file()).then_some(path)
+            })
+            .as_deref()
+    }
+
     thread_local! {
         static EXTRA_ENV: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub fn apply(cmd: &mut Command) {
+    pub fn command(program: &str) -> Command {
+        // A PATH this thread set may hold a stub of the program.
+        let real = (program == "git" && get("PATH").is_none())
+            .then(real_git)
+            .flatten();
+        let mut cmd = match real {
+            Some(git) => Command::new(git),
+            None => Command::new(program),
+        };
         cmd.env("GIT_CONFIG_GLOBAL", isolated_gitconfig());
         cmd.env("GIT_CONFIG_SYSTEM", "/dev/null");
         EXTRA_ENV.with(|extra| {
@@ -173,6 +198,7 @@ mod test_env {
                 cmd.env(key, value);
             }
         });
+        cmd
     }
 
     /// Set an environment variable for this thread, until the guard drops.
