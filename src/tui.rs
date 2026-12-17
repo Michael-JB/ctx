@@ -23,7 +23,7 @@ use tui_input::backend::crossterm::EventHandler;
 use crate::config::Config;
 use crate::contexts::{self, Checkout, Context};
 use crate::errors::Result as CtxResult;
-use crate::lifecycle::{self, Lifecycle};
+use crate::lifecycle::{self, ContextLifecycle};
 use crate::proc::carry_env;
 use crate::{checkout, forge, repos, status};
 
@@ -208,7 +208,7 @@ pub enum Event {
 
 pub struct CtxTui {
     cfg: Arc<Config>,
-    lifecycle: Lifecycle,
+    lifecycle: ContextLifecycle,
     exit_on_open: bool,
     tx: Sender<Event>,
     rx: Receiver<Event>,
@@ -260,7 +260,7 @@ fn report_done(tx: &Sender<Event>, alert: Option<String>) {
 /// the rest to the startup sweep.
 fn report_begun(
     tx: &Sender<Event>,
-    lifecycle: &Lifecycle,
+    lifecycle: &ContextLifecycle,
     begun: CtxResult<Vec<lifecycle::Deletion>>,
 ) {
     report_done(tx, begun.as_ref().err().map(|err| err.to_string()));
@@ -273,7 +273,7 @@ fn report_begun(
 }
 
 impl CtxTui {
-    pub fn new(cfg: Arc<Config>, lifecycle: Lifecycle, exit_on_open: bool) -> CtxTui {
+    pub fn new(cfg: Arc<Config>, lifecycle: ContextLifecycle, exit_on_open: bool) -> CtxTui {
         let (tx, rx) = std::sync::mpsc::channel();
         let status_names: Vec<String> = cfg.status.iter().map(|s| s.name.to_uppercase()).collect();
         let mut contexts_headers = vec![
@@ -1970,7 +1970,7 @@ mod tests {
 
     fn app(cfg: &Config, mux: FakeMux) -> CtxTui {
         let cfg = Arc::new(cfg.clone());
-        let lifecycle = Lifecycle::new(cfg.clone(), Arc::new(mux));
+        let lifecycle = ContextLifecycle::new(cfg.clone(), Arc::new(mux));
         let mut app = CtxTui::new(cfg, lifecycle, false);
         app.mount();
         app
@@ -3876,7 +3876,7 @@ mod tests {
 
         // With one, the elapsed deadline refreshes its column.
         let cfg = Arc::new(slow_status_cfg(&env));
-        let lifecycle = Lifecycle::new(cfg.clone(), Arc::new(FakeMux::default()));
+        let lifecycle = ContextLifecycle::new(cfg.clone(), Arc::new(FakeMux::default()));
         // `app` the helper is shadowed by the first app.
         let mut app = crate::tui::CtxTui::new(cfg, lifecycle, false);
         app.mount();

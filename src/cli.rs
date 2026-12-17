@@ -9,7 +9,7 @@ use crate::contexts;
 use crate::dates;
 use crate::errors::{CtxError, Result, msg};
 use crate::layout::accepted_keys;
-use crate::lifecycle::{self, Lifecycle};
+use crate::lifecycle::{self, ContextLifecycle};
 use crate::multiplexer::Multiplexer;
 use crate::multiplexers::get_multiplexer;
 use crate::repos;
@@ -18,14 +18,14 @@ use crate::status;
 /// Injectable dependencies shared by all commands.
 pub struct Deps {
     pub cfg: std::sync::Arc<Config>,
-    pub lifecycle: Lifecycle,
+    pub lifecycle: ContextLifecycle,
 }
 
 impl Deps {
     pub fn new(cfg: Config, mux: std::sync::Arc<dyn Multiplexer>) -> Deps {
         let cfg = std::sync::Arc::new(cfg);
         Deps {
-            lifecycle: Lifecycle::new(cfg.clone(), mux),
+            lifecycle: ContextLifecycle::new(cfg.clone(), mux),
             cfg,
         }
     }
