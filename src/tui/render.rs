@@ -7,6 +7,7 @@ use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Cell as TableCell, Clear, Paragraph, Row, Table, Wrap};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::bindings::panel_bindings;
 use super::checklist::ChecklistLine;
@@ -78,11 +79,11 @@ impl CtxTui {
         let now = SystemTime::now();
         let mut widths = vec![0usize; columns];
         for (index, header) in table.headers.iter().enumerate() {
-            widths[index] = header.chars().count();
+            widths[index] = header.width();
         }
         for row in &table.rows {
             for (index, cell) in row.cells.iter().enumerate() {
-                widths[index] = widths[index].max(cell.text_at(now).chars().count());
+                widths[index] = widths[index].max(cell.text_at(now).width());
             }
         }
         let label = table.label.filter(|_| table.has_multi_row_groups());
@@ -424,7 +425,7 @@ fn label_cell(
 ) -> TableCell<'static> {
     let (text, piece) = match bracket {
         Bracket::Top => {
-            let fill = width.saturating_sub(text.chars().count() + 2);
+            let fill = width.saturating_sub(text.width() + 2);
             let leader = format!(" {}┬", "─".repeat(fill));
             (text, leader)
         }
@@ -439,8 +440,6 @@ fn label_cell(
 }
 
 pub(super) fn wrapped_lines(message: &str, width: usize) -> Vec<Line<'static>> {
-    use unicode_width::UnicodeWidthChar;
-
     // Wrap by display width, not character count: a double-width character
     // would otherwise overflow the popup and clip the message tail.
     let width = width.max(10);
