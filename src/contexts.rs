@@ -202,8 +202,7 @@ fn list_all(cfg: &Config) -> Vec<Context> {
         .into_iter()
         .filter(|dir| !dir_name(dir).ends_with(DELETING_SUFFIX))
         .collect();
-    // Hundreds of archived contexts make this the slowest part of a
-    // listing, so read them on several threads.
+    // One read of a directory per context, spread over several threads.
     let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let per_thread = dirs.len().div_ceil(threads).max(1);
     std::thread::scope(|scope| {
@@ -215,7 +214,12 @@ fn list_all(cfg: &Config) -> Vec<Context> {
             .collect();
         readers
             .into_iter()
-            .flat_map(|reader| reader.join().unwrap_or_default())
+            // A lost chunk would pass for contexts that do not exist.
+            .flat_map(|reader| {
+                reader
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
             .collect()
     })
 }
@@ -236,12 +240,14 @@ pub fn list_live_and_archived(cfg: &Config) -> (Vec<Context>, Vec<Context>) {
 
 /// All live contexts, most recently touched first.
 pub fn list_contexts(cfg: &Config) -> Vec<Context> {
-    list_live_and_archived(cfg).0
+    let live = list_all(cfg).into_iter().filter(|ctx| !is_archived(ctx));
+    sorted(live.collect(), last_touched)
 }
 
 /// All archived contexts, most recently archived first.
 pub fn list_archived(cfg: &Config) -> Vec<Context> {
-    list_live_and_archived(cfg).1
+    let archived = list_all(cfg).into_iter().filter(is_archived);
+    sorted(archived.collect(), archived_at)
 }
 
 /// The name a context gets for a requested one: whitespace runs become a
