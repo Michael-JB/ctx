@@ -344,17 +344,25 @@ impl ContextLifecycle {
         failed.map(|()| count)
     }
 
-    /// Move the client to the most recent other context with a running
-    /// session.
+    /// Move the client to the most recent other context, preferring one
+    /// with a running session over starting one.
     /// Killing the session a client is attached to would close the client.
     fn switch_away(&self, ctx: &Context) {
+        let mut stopped = None;
         for other in contexts::list_contexts(&self.cfg) {
-            if other.path == ctx.path || !self.mux.is_running(&other.dir_name()) {
+            if other.path == ctx.path {
                 continue;
             }
-            if self.enter(&other, Launch::Resume).is_ok() {
+            if !self.mux.is_running(&other.dir_name()) {
+                stopped.get_or_insert(other);
+            } else if self.enter(&other, Launch::Resume).is_ok() {
                 return;
             }
+        }
+        // Start one at most: a switch that keeps failing would otherwise
+        // leave a new session behind for every context.
+        if let Some(other) = stopped {
+            let _ = self.enter(&other, Launch::Resume);
         }
     }
 
@@ -1065,6 +1073,34 @@ mod tests {
             mux.calls(),
             [Call::Open("two".to_string()), Call::Kill("one".to_string())]
         );
+    }
+
+    #[test]
+    fn archive_of_the_only_running_session_starts_another() {
+        let (env, mux, one, _two) = two_sessions();
+        mux.state().running = vec!["one".to_string()];
+        mux.state().current = Some("one".to_string());
+
+        lifecycle(&env, &mux).archive(&one).unwrap();
+
+        assert_eq!(
+            mux.calls(),
+            [Call::Open("two".to_string()), Call::Kill("one".to_string())]
+        );
+    }
+
+    #[test]
+    fn archive_of_the_current_session_prefers_a_running_one() {
+        let (env, mux, one, two) = two_sessions();
+        let three = context(&env, "origin", "three");
+        backdate_touch(&one, std::time::Duration::from_secs(20));
+        backdate_touch(&two, std::time::Duration::from_secs(10));
+        mux.state().current = Some("one".to_string());
+        assert_eq!(list_contexts(&env.cfg)[0], three);
+
+        lifecycle(&env, &mux).archive(&one).unwrap();
+
+        assert_eq!(mux.opened(), [two.dir_name()]);
     }
 
     #[test]
