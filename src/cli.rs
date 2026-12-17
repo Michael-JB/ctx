@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use clap::{Args, Parser, Subcommand};
@@ -10,26 +11,9 @@ use crate::dates;
 use crate::errors::{CtxError, Result, msg};
 use crate::layout::accepted_keys;
 use crate::lifecycle::{self, ContextLifecycle};
-use crate::multiplexer::Multiplexer;
 use crate::multiplexers::get_multiplexer;
 use crate::repos;
 use crate::status;
-
-/// Injectable dependencies shared by all commands.
-pub struct Deps {
-    pub cfg: std::sync::Arc<Config>,
-    pub lifecycle: ContextLifecycle,
-}
-
-impl Deps {
-    pub fn new(cfg: Config, mux: std::sync::Arc<dyn Multiplexer>) -> Deps {
-        let cfg = std::sync::Arc::new(cfg);
-        Deps {
-            lifecycle: ContextLifecycle::new(cfg.clone(), mux),
-            cfg,
-        }
-    }
-}
 
 /// Both output streams, injectable so tests can capture them.
 pub struct Io<'a> {
@@ -209,18 +193,18 @@ fn parse_specs(repos: &[String]) -> Vec<lifecycle::RepoSpec> {
 }
 
 fn create_and_open(
-    deps: &Deps,
+    cfg: &Config,
+    lifecycle: &ContextLifecycle,
     io: &mut Io,
     specs: &[lifecycle::RepoSpec],
     name: Option<String>,
     session: SessionArgs,
 ) -> Result<()> {
-    let values = parse_assignments(&deps.cfg, &session.assignments)?;
+    let values = parse_assignments(cfg, &session.assignments)?;
     let name = match name {
         Some(name) => name,
-        None => contexts::random_name(&deps.cfg)?,
+        None => contexts::random_name(cfg)?,
     };
-    let lifecycle = &deps.lifecycle;
     let ctx = lifecycle.create(specs, &name, &lifecycle::Refreshes::new())?;
     writeln!(io.out, "created {} at {}", ctx.name, ctx.path.display())?;
     if session.detach {
@@ -231,11 +215,16 @@ fn create_and_open(
     Ok(())
 }
 
-fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
-    let ctx = contexts::find_context(&deps.cfg, name)?;
+fn cmd_add(
+    cfg: &Config,
+    lifecycle: &ContextLifecycle,
+    io: &mut Io,
+    name: &str,
+    repos: &str,
+) -> Result<()> {
+    let ctx = contexts::find_context(cfg, name)?;
     let specs = parse_specs(&[repos.to_string()]);
-    deps.lifecycle
-        .add_repos(&ctx, &specs, &lifecycle::Refreshes::new())?;
+    lifecycle.add_repos(&ctx, &specs, &lifecycle::Refreshes::new())?;
     for spec in &specs {
         writeln!(
             io.out,
@@ -248,9 +237,9 @@ fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
     Ok(())
 }
 
-fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
-    let ctx = contexts::find_any(&deps.cfg, name)?;
-    deps.lifecycle.open(&ctx, lifecycle::Launch::Resume, || {
+fn cmd_open(cfg: &Config, lifecycle: &ContextLifecycle, io: &mut Io, name: &str) -> Result<()> {
+    let ctx = contexts::find_any(cfg, name)?;
+    lifecycle.open(&ctx, lifecycle::Launch::Resume, || {
         let _ = writeln!(io.out, "unarchived {}", ctx.name);
     })
 }
@@ -280,11 +269,11 @@ fn all_status_cells(cfg: &Config, rows: &[ListRow]) -> Vec<Vec<String>> {
     })
 }
 
-fn cmd_list(deps: &Deps, io: &mut Io, archived: bool) -> Result<()> {
+fn cmd_list(cfg: &Config, io: &mut Io, archived: bool) -> Result<()> {
     let all_contexts = if archived {
-        contexts::list_archived(&deps.cfg)
+        contexts::list_archived(cfg)
     } else {
-        contexts::list_contexts(&deps.cfg)
+        contexts::list_contexts(cfg)
     };
     if all_contexts.is_empty() {
         writeln!(
@@ -304,7 +293,7 @@ fn cmd_list(deps: &Deps, io: &mut Io, archived: bool) -> Result<()> {
         if archived { "ARCHIVED" } else { "BRANCH" }.to_string(),
         "STATUS".to_string(),
     ];
-    header.extend(deps.cfg.status.iter().map(|s| s.name.to_uppercase()));
+    header.extend(cfg.status.iter().map(|s| s.name.to_uppercase()));
     let mut rows = vec![header];
     // One line per checkout. Every line repeats the context's values so the
     // output can be grepped.
@@ -312,10 +301,7 @@ fn cmd_list(deps: &Deps, io: &mut Io, archived: bool) -> Result<()> {
         .iter()
         .flat_map(|ctx| ctx.rows().into_iter().map(move |checkout| (ctx, checkout)))
         .collect();
-    for ((ctx, checkout), cells) in list_rows
-        .iter()
-        .zip(all_status_cells(&deps.cfg, &list_rows))
-    {
+    for ((ctx, checkout), cells) in list_rows.iter().zip(all_status_cells(cfg, &list_rows)) {
         let mut row = vec![
             ctx.name.clone(),
             checkout
@@ -358,10 +344,16 @@ fn cmd_list(deps: &Deps, io: &mut Io, archived: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_rm(deps: &Deps, io: &mut Io, names: &[String], force: bool) -> Result<i32> {
+fn cmd_rm(
+    cfg: &Config,
+    lifecycle: &ContextLifecycle,
+    io: &mut Io,
+    names: &[String],
+    force: bool,
+) -> Result<i32> {
     let mut failed = false;
     for name in names {
-        if let Err(error) = remove_one(deps, io, name, force) {
+        if let Err(error) = remove_one(cfg, lifecycle, io, name, force) {
             writeln!(io.err, "error: {error}")?;
             failed = true;
         }
@@ -370,8 +362,14 @@ fn cmd_rm(deps: &Deps, io: &mut Io, names: &[String], force: bool) -> Result<i32
 }
 
 /// Delete one context, reporting problems as errors instead of proceeding.
-fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
-    let ctx = contexts::find_any(&deps.cfg, name)?;
+fn remove_one(
+    cfg: &Config,
+    lifecycle: &ContextLifecycle,
+    io: &mut Io,
+    name: &str,
+    force: bool,
+) -> Result<()> {
+    let ctx = contexts::find_any(cfg, name)?;
     if !force {
         let unsaved = lifecycle::unsaved_work(&ctx)?;
         if !unsaved.is_empty() {
@@ -383,7 +381,6 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
             ));
         }
     }
-    let lifecycle = &deps.lifecycle;
     // If this fails, the context is unchanged and keeps its session.
     let deletion = lifecycle.begin_delete(&ctx)?;
     let mut echoed = Ok(());
@@ -394,13 +391,19 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Result<i32> {
+fn cmd_archive(
+    cfg: &Config,
+    lifecycle: &ContextLifecycle,
+    io: &mut Io,
+    names: &[String],
+    empty: bool,
+) -> Result<i32> {
     if empty {
         if !names.is_empty() {
             writeln!(io.err, "error: --empty takes no context names")?;
             return Ok(2);
         }
-        let count = deps.lifecycle.empty_archive()?;
+        let count = lifecycle.empty_archive()?;
         writeln!(io.out, "emptied archive ({count} context(s))")?;
         return Ok(0);
     }
@@ -410,7 +413,7 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
     }
     let mut failed = false;
     for name in names {
-        if let Err(error) = archive_one(deps, io, name) {
+        if let Err(error) = archive_one(cfg, lifecycle, io, name) {
             writeln!(io.err, "error: {error}")?;
             failed = true;
         }
@@ -419,35 +422,35 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
 }
 
 /// Archive one context, reporting problems as errors instead of proceeding.
-fn archive_one(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
-    let ctx = contexts::find_context(&deps.cfg, name)?;
-    deps.lifecycle.archive(&ctx)?;
+fn archive_one(cfg: &Config, lifecycle: &ContextLifecycle, io: &mut Io, name: &str) -> Result<()> {
+    let ctx = contexts::find_context(cfg, name)?;
+    lifecycle.archive(&ctx)?;
     writeln!(io.out, "archived {}", ctx.name)?;
     Ok(())
 }
 
-fn cmd_prune(deps: &Deps, io: &mut Io) -> Result<()> {
-    let count = deps.lifecycle.prune_archive(std::time::SystemTime::now())?;
+fn cmd_prune(lifecycle: &ContextLifecycle, io: &mut Io) -> Result<()> {
+    let count = lifecycle.prune_archive(std::time::SystemTime::now())?;
     writeln!(io.out, "pruned {count} archived context(s)")?;
     Ok(())
 }
 
-fn cmd_unarchive(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
-    let ctx = contexts::find_archived(&deps.cfg, name)?;
+fn cmd_unarchive(cfg: &Config, io: &mut Io, name: &str) -> Result<()> {
+    let ctx = contexts::find_archived(cfg, name)?;
     contexts::unarchive_context(&ctx)?;
     writeln!(io.out, "unarchived {}", ctx.name)?;
     Ok(())
 }
 
-fn cmd_rename(deps: &Deps, io: &mut Io, name: &str, new_name: &str) -> Result<()> {
-    let ctx = contexts::find_any(&deps.cfg, name)?;
-    let renamed = contexts::rename_context(&deps.cfg, &ctx, new_name)?;
+fn cmd_rename(cfg: &Config, io: &mut Io, name: &str, new_name: &str) -> Result<()> {
+    let ctx = contexts::find_any(cfg, name)?;
+    let renamed = contexts::rename_context(cfg, &ctx, new_name)?;
     writeln!(io.out, "renamed {} to {}", ctx.name, renamed.name)?;
     Ok(())
 }
 
-fn cmd_migrate(deps: &Deps, io: &mut Io) -> Result<i32> {
-    let outcome = crate::migrate::migrate(&deps.cfg)?;
+fn cmd_migrate(cfg: &Config, io: &mut Io) -> Result<i32> {
+    let outcome = crate::migrate::migrate(cfg)?;
     writeln!(io.out, "migrated {} context(s)", outcome.migrated.len())?;
     for kept in &outcome.leftovers {
         writeln!(
@@ -462,22 +465,31 @@ fn cmd_migrate(deps: &Deps, io: &mut Io) -> Result<i32> {
     Ok(if outcome.failed.is_empty() { 0 } else { 1 })
 }
 
-fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
+fn cmd_tui(
+    cfg: &Arc<Config>,
+    lifecycle: &ContextLifecycle,
+    io: &mut Io,
+    exit_on_open: bool,
+) -> Result<()> {
     // When the multiplexer can open sessions in place (e.g. inside tmux),
     // the TUI handles everything itself and exits with no request. The
     // requests below are the fallback for terminal-takeover attaches.
-    let app = crate::tui::CtxTui::new(deps.cfg.clone(), deps.lifecycle.clone(), exit_on_open);
+    let app = crate::tui::CtxTui::new(cfg.clone(), lifecycle.clone(), exit_on_open);
     app.check_for_update();
-    fulfil(deps, io, app.run()?)
+    fulfil(cfg, lifecycle, io, app.run()?)
 }
 
 /// Do what the TUI asked for when it exited.
-fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Result<()> {
+fn fulfil(
+    cfg: &Config,
+    lifecycle: &ContextLifecycle,
+    io: &mut Io,
+    request: Option<crate::tui::Request>,
+) -> Result<()> {
     match request {
         Some(crate::tui::Request::Open { name }) => {
-            let ctx = contexts::find_any(&deps.cfg, &name)?;
-            deps.lifecycle
-                .open(&ctx, lifecycle::Launch::Resume, || {})?;
+            let ctx = contexts::find_any(cfg, &name)?;
+            lifecycle.open(&ctx, lifecycle::Launch::Resume, || {})?;
         }
         Some(crate::tui::Request::New {
             replace,
@@ -485,32 +497,39 @@ fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Res
             name,
         }) => {
             if let Some(deletion) = replace {
-                deps.lifecycle.finish_delete(deletion, || {})?;
+                lifecycle.finish_delete(deletion, || {})?;
             }
-            create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
+            create_and_open(
+                cfg,
+                lifecycle,
+                io,
+                &repos,
+                Some(name),
+                SessionArgs::default(),
+            )?;
         }
         None => {}
     }
     Ok(())
 }
 
-fn cmd_repo(deps: &Deps, io: &mut Io, command: &RepoCommands) -> Result<i32> {
+fn cmd_repo(cfg: &Config, io: &mut Io, command: &RepoCommands) -> Result<i32> {
     match command {
         RepoCommands::Add { url, name } => {
             writeln!(io.out, "cloning {url}")?;
-            let registered = match repos::add_repo(&deps.cfg, url, name.as_deref()) {
+            let registered = match repos::add_repo(cfg, url, name.as_deref()) {
                 Err(err) if repos::needs_credentials(&err) => {
                     let (username, password) = crate::git::fill_credentials(url)?;
                     let url = repos::with_credentials(url, &username, &password);
-                    repos::add_repo(&deps.cfg, &url, name.as_deref())?
+                    repos::add_repo(cfg, &url, name.as_deref())?
                 }
                 result => result?,
             };
             writeln!(io.out, "registered '{registered}'")?;
         }
         RepoCommands::List => {
-            for name in repos::repo_names(&deps.cfg) {
-                let url = repos::repo_url(&deps.cfg, &name)?;
+            for name in repos::repo_names(cfg) {
+                let url = repos::repo_url(cfg, &name)?;
                 writeln!(io.out, "{name}\t{}", repos::display_url(&url))?;
             }
         }
@@ -525,12 +544,12 @@ fn cmd_repo(deps: &Deps, io: &mut Io, command: &RepoCommands) -> Result<i32> {
                     writeln!(io.err, "error: --clear takes no repo name")?;
                     return Ok(2);
                 }
-                repos::set_default_repos(&deps.cfg, &[])?;
+                repos::set_default_repos(cfg, &[])?;
                 writeln!(io.out, "cleared default repos")?;
                 return Ok(0);
             }
             if names.is_empty() {
-                let current = repos::default_repos(&deps.cfg);
+                let current = repos::default_repos(cfg);
                 if current.is_empty() {
                     writeln!(io.out, "no default repos")?;
                 }
@@ -538,18 +557,18 @@ fn cmd_repo(deps: &Deps, io: &mut Io, command: &RepoCommands) -> Result<i32> {
                     writeln!(io.out, "{name}")?;
                 }
             } else {
-                repos::set_default_repos(&deps.cfg, &names)?;
+                repos::set_default_repos(cfg, &names)?;
                 writeln!(
                     io.out,
                     "default repos: {}",
-                    repos::default_repos(&deps.cfg).join(", ")
+                    repos::default_repos(cfg).join(", ")
                 )?;
             }
         }
         RepoCommands::Rm { names } => {
             let mut failed = false;
             for name in names {
-                match repos::remove_repo(&deps.cfg, name) {
+                match repos::remove_repo(cfg, name) {
                     Ok(()) => writeln!(io.out, "removed '{name}'")?,
                     Err(error) => {
                         writeln!(io.err, "error: {error}")?;
@@ -565,7 +584,7 @@ fn cmd_repo(deps: &Deps, io: &mut Io, command: &RepoCommands) -> Result<i32> {
     Ok(0)
 }
 
-fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
+fn dispatch(cli: Cli, cfg: &Arc<Config>, lifecycle: &ContextLifecycle, io: &mut Io) -> Result<i32> {
     let command = match cli.command {
         None => Commands::Tui {
             exit_on_open: false,
@@ -583,13 +602,13 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
             | Commands::Builtin { .. }
             | Commands::Internal(_)
     );
-    if reads_contexts && crate::migrate::pending(&deps.cfg) {
+    if reads_contexts && crate::migrate::pending(cfg) {
         return msg(
             "some contexts use the directory layout from before ctx 3.0; run `ctx migrate`",
         );
     }
     match command {
-        Commands::Migrate => return cmd_migrate(deps, io),
+        Commands::Migrate => return cmd_migrate(cfg, io),
         Commands::New {
             name,
             repos,
@@ -600,23 +619,25 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
             if !no_defaults {
                 // If a default repo is also passed with -r, use the -r spec (it may set
                 // a base branch).
-                let defaults: Vec<String> = repos::default_repos(&deps.cfg)
+                let defaults: Vec<String> = repos::default_repos(cfg)
                     .into_iter()
                     .filter(|default| specs.iter().all(|spec| spec.repo != *default))
                     .collect();
                 specs.splice(0..0, parse_specs(&defaults));
             }
-            create_and_open(deps, io, &specs, name, session)?
+            create_and_open(cfg, lifecycle, io, &specs, name, session)?
         }
-        Commands::Add { name, repos } => cmd_add(deps, io, &name, &repos)?,
-        Commands::Open { name } => cmd_open(deps, io, &name)?,
-        Commands::List { archived } => cmd_list(deps, io, archived)?,
-        Commands::Rm { names, force } => return cmd_rm(deps, io, &names, force),
-        Commands::Archive { names, empty } => return cmd_archive(deps, io, &names, empty),
-        Commands::Unarchive { name } => cmd_unarchive(deps, io, &name)?,
-        Commands::Prune => cmd_prune(deps, io)?,
-        Commands::Rename { name, new_name } => cmd_rename(deps, io, &name, &new_name)?,
-        Commands::Tui { exit_on_open } => cmd_tui(deps, io, exit_on_open)?,
+        Commands::Add { name, repos } => cmd_add(cfg, lifecycle, io, &name, &repos)?,
+        Commands::Open { name } => cmd_open(cfg, lifecycle, io, &name)?,
+        Commands::List { archived } => cmd_list(cfg, io, archived)?,
+        Commands::Rm { names, force } => return cmd_rm(cfg, lifecycle, io, &names, force),
+        Commands::Archive { names, empty } => {
+            return cmd_archive(cfg, lifecycle, io, &names, empty);
+        }
+        Commands::Unarchive { name } => cmd_unarchive(cfg, io, &name)?,
+        Commands::Prune => cmd_prune(lifecycle, io)?,
+        Commands::Rename { name, new_name } => cmd_rename(cfg, io, &name, &new_name)?,
+        Commands::Tui { exit_on_open } => cmd_tui(cfg, lifecycle, io, exit_on_open)?,
         Commands::AgentDocs => {
             write!(io.out, "{}", include_str!("agent_docs.md"))?;
         }
@@ -624,7 +645,7 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
             write!(io.out, "{}", include_str!("../CHANGELOG.md"))?;
         }
         Commands::Internal(InternalCommands::InRepo { command }) => {
-            crate::picker::run(&std::env::current_dir()?, &deps.cfg.theme, &command)?;
+            crate::picker::run(&std::env::current_dir()?, &cfg.theme, &command)?;
         }
         Commands::Builtin { name, args } => {
             let Some(builtin) = crate::builtins::find(&name) else {
@@ -642,7 +663,7 @@ fn dispatch(cli: Cli, deps: &Deps, io: &mut Io) -> Result<i32> {
                 })
                 .map_err(CtxError::Msg)?;
         }
-        Commands::Repo(command) => return cmd_repo(deps, io, &command),
+        Commands::Repo(command) => return cmd_repo(cfg, io, &command),
     }
     Ok(0)
 }
@@ -688,8 +709,9 @@ pub fn main() -> i32 {
         }
     };
     let mux = get_multiplexer(cfg.multiplexer);
-    let deps = Deps::new(cfg, mux);
-    match dispatch(cli, &deps, &mut io) {
+    let cfg = Arc::new(cfg);
+    let lifecycle = ContextLifecycle::new(cfg.clone(), mux);
+    match dispatch(cli, &cfg, &lifecycle, &mut io) {
         Ok(code) => code,
         Err(error) => report(&error, &mut io),
     }
@@ -699,16 +721,17 @@ pub fn main() -> i32 {
 mod tests {
     use super::*;
 
-    fn registered() -> (TestEnv, Deps, FakeMux) {
+    fn registered() -> (TestEnv, FakeMux) {
         let (env, _origin) = crate::repos::fixtures::registered();
-        let (deps, mux) = deps_for(&env);
-        (env, deps, mux)
+        (env, FakeMux::default())
     }
 
-    fn two_repos() -> (TestEnv, Deps, FakeMux) {
-        let env = crate::repos::fixtures::two_repos();
-        let (deps, mux) = deps_for(&env);
-        (env, deps, mux)
+    fn two_repos() -> (TestEnv, FakeMux) {
+        (crate::repos::fixtures::two_repos(), FakeMux::default())
+    }
+
+    fn lifecycle(cfg: &Config, mux: &FakeMux) -> ContextLifecycle {
+        ContextLifecycle::new(Arc::new(cfg.clone()), Arc::new(mux.clone()))
     }
     use crate::config::fixtures::{TestEnv, test_env};
     use crate::contexts::Context;
@@ -721,7 +744,7 @@ mod tests {
         err: String,
     }
 
-    fn invoke(args: &[&str], deps: &Deps) -> Run {
+    fn invoke(args: &[&str], cfg: &Config, mux: &FakeMux) -> Run {
         let mut argv = vec!["ctx"];
         argv.extend(args);
         let cli = match Cli::try_parse_from(&argv) {
@@ -739,7 +762,8 @@ mod tests {
             out: &mut out,
             err: &mut err,
         };
-        let code = match dispatch(cli, deps, &mut io) {
+        let cfg = Arc::new(cfg.clone());
+        let code = match dispatch(cli, &cfg, &lifecycle(&cfg, mux), &mut io) {
             Ok(code) => code,
             Err(error) => report(&error, &mut io),
         };
@@ -750,24 +774,16 @@ mod tests {
         }
     }
 
-    fn deps_for(env: &TestEnv) -> (Deps, FakeMux) {
-        let mux = FakeMux::default();
-        (
-            Deps::new(env.cfg.clone(), std::sync::Arc::new(mux.clone())),
-            mux,
-        )
-    }
-
-    fn create(deps: &Deps, name: &str) -> Context {
-        lifecycle::fixtures::create_context(&deps.cfg, "origin", name, None).unwrap()
+    fn create(env: &TestEnv, name: &str) -> Context {
+        lifecycle::fixtures::create_context(&env.cfg, "origin", name, None).unwrap()
     }
 
     #[test]
     fn help() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["--help"], &deps);
+        let run = invoke(&["--help"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
     }
@@ -775,9 +791,9 @@ mod tests {
     #[test]
     fn version() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["--version"], &deps);
+        let run = invoke(&["--version"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
     }
@@ -785,9 +801,9 @@ mod tests {
     #[test]
     fn agent_docs_prints_the_spin_off_flow() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["agent-docs"], &deps);
+        let run = invoke(&["agent-docs"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("ctx new <name> -r <repo> --detach"));
@@ -797,9 +813,9 @@ mod tests {
     #[test]
     fn changelog_prints_release_sections() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["changelog"], &deps);
+        let run = invoke(&["changelog"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.starts_with("# Changelog"));
@@ -808,28 +824,28 @@ mod tests {
 
     #[test]
     fn commands_wait_for_contexts_from_the_earlier_layout_to_migrate() {
-        let (env, deps, _mux) = registered();
+        let (env, mux) = registered();
         let old = env.cfg.contexts_dir.join("origin").join("feat");
         crate::checkout::clone(&env.cfg, "origin", &old, "feat", None, None).unwrap();
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &env.cfg, &mux);
         assert_eq!(run.code, 1);
         assert!(run.err.contains("ctx migrate"));
 
-        let run = invoke(&["migrate"], &deps);
+        let run = invoke(&["migrate"], &env.cfg, &mux);
         assert_eq!(run.code, 0);
         assert!(run.out.contains("migrated 1 context(s)"));
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &env.cfg, &mux);
         assert_eq!(run.code, 0);
         assert!(run.out.contains("feat"));
     }
 
     #[test]
     fn new_reports_the_created_context() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["new", "feat", "-r", "origin"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created feat"));
@@ -837,15 +853,16 @@ mod tests {
 
     #[test]
     fn new_checks_out_every_repo_listed() {
-        let (_env, deps, mux) = two_repos();
+        let (env, mux) = two_repos();
 
         let run = invoke(
             &["new", "feat", "-r", "origin", "-r", "tool@release"],
-            &deps,
+            &env.cfg,
+            &mux,
         );
 
         assert_eq!(run.code, 0, "{}", run.err);
-        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        let ctx = contexts::find_context(&env.cfg, "feat").unwrap();
         assert_eq!(ctx.repos(), "origin, tool");
         assert!(!ctx.path.join("tool").join("on-main.txt").exists());
         assert_eq!(mux.opened(), ["feat"]);
@@ -853,15 +870,15 @@ mod tests {
 
     #[test]
     fn add_checks_out_a_repo_in_a_running_context() {
-        let (_env, deps, mux) = two_repos();
-        create(&deps, "feat");
+        let (env, mux) = two_repos();
+        create(&env, "feat");
         mux.state().running.push("feat".to_string());
 
-        let run = invoke(&["add", "feat", "tool@release"], &deps);
+        let run = invoke(&["add", "feat", "tool@release"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0, "{}", run.err);
         assert!(run.out.contains("added tool to feat at "));
-        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        let ctx = contexts::find_context(&env.cfg, "feat").unwrap();
         assert_eq!(ctx.repos(), "origin, tool");
         // The session is not touched.
         assert!(mux.calls().is_empty());
@@ -869,10 +886,10 @@ mod tests {
 
     #[test]
     fn add_rejects_an_archived_context() {
-        let (_env, deps, _mux) = two_repos();
-        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (env, mux) = two_repos();
+        contexts::archive_context(&create(&env, "feat")).unwrap();
 
-        let run = invoke(&["add", "feat", "tool"], &deps);
+        let run = invoke(&["add", "feat", "tool"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("no context 'feat'"));
@@ -880,20 +897,20 @@ mod tests {
 
     #[test]
     fn new_bases_a_repo_on_the_branch_after_its_at() {
-        let (_env, deps, _mux) = two_repos();
+        let (env, mux) = two_repos();
 
-        let run = invoke(&["new", "feat", "-r", "tool@release"], &deps);
+        let run = invoke(&["new", "feat", "-r", "tool@release"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0, "{}", run.err);
-        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        let ctx = contexts::find_context(&env.cfg, "feat").unwrap();
         assert!(!ctx.path.join("tool").join("on-main.txt").exists());
     }
 
     #[test]
     fn new_without_a_name_generates_one() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["new", "-r", "origin"], &deps);
+        let run = invoke(&["new", "-r", "origin"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created "));
@@ -901,9 +918,9 @@ mod tests {
 
     #[test]
     fn new_opens_a_session() {
-        let (_env, deps, mux) = registered();
+        let (env, mux) = registered();
 
-        invoke(&["new", "feat", "-r", "origin"], &deps);
+        invoke(&["new", "feat", "-r", "origin"], &env.cfg, &mux);
 
         assert_eq!(mux.opened(), ["feat"]);
     }
@@ -911,9 +928,9 @@ mod tests {
     #[test]
     fn new_rejects_an_unregistered_repo() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["new", "feat", "-r", "nope"], &deps);
+        let run = invoke(&["new", "feat", "-r", "nope"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("not registered"));
@@ -921,9 +938,9 @@ mod tests {
 
     #[test]
     fn new_detach_creates_the_session_without_opening() {
-        let (_env, deps, mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
+        let run = invoke(&["new", "feat", "-r", "origin", "--detach"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(mux.created(), ["feat"]);
@@ -932,10 +949,10 @@ mod tests {
 
     #[test]
     fn new_detach_marks_the_session_as_fresh() {
-        let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps, &mux);
+        let (env, mux) = registered();
+        let cfg = with_builtin_layout(&env.cfg);
 
-        invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
+        invoke(&["new", "feat", "-r", "origin", "--detach"], &cfg, &mux);
 
         assert!(!mux.commands()[0].contains("echo again"));
     }
@@ -943,9 +960,9 @@ mod tests {
     #[test]
     fn new_without_repos_reports_the_created_context() {
         let env = test_env();
-        let (deps, mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["new", "pad"], &deps);
+        let run = invoke(&["new", "pad"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created pad at"));
@@ -956,9 +973,9 @@ mod tests {
     #[test]
     fn new_without_repos_or_a_name_generates_one() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["new"], &deps);
+        let run = invoke(&["new"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("created "));
@@ -968,9 +985,9 @@ mod tests {
     #[test]
     fn new_without_repos_detach_creates_the_session_without_opening() {
         let env = test_env();
-        let (deps, mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["new", "pad", "--detach"], &deps);
+        let run = invoke(&["new", "pad", "--detach"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(mux.created(), ["pad"]);
@@ -980,10 +997,10 @@ mod tests {
     #[test]
     fn new_without_repos_set_passes_values_to_the_session() {
         let env = test_env();
-        let (deps, mux) = deps_for(&env);
-        let deps = with_builtin_layout(deps, &mux);
+        let mux = FakeMux::default();
+        let cfg = with_builtin_layout(&env.cfg);
 
-        let run = invoke(&["new", "pad", "--set", "word=explore x"], &deps);
+        let run = invoke(&["new", "pad", "--set", "word=explore x"], &cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(mux.commands()[0].contains("echo explore x"));
@@ -991,10 +1008,10 @@ mod tests {
 
     #[test]
     fn new_without_repos_rejects_a_taken_name() {
-        let (_env, deps, _mux) = registered();
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        create(&env, "feat");
 
-        let run = invoke(&["new", "feat"], &deps);
+        let run = invoke(&["new", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("is already used"));
@@ -1002,53 +1019,54 @@ mod tests {
 
     #[test]
     fn new_takes_repos_by_flag_only() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
         // Argument order used before 3.0. A second positional is rejected now.
-        let run = invoke(&["new", "origin", "pad"], &deps);
+        let run = invoke(&["new", "origin", "pad"], &env.cfg, &mux);
 
         assert_ne!(run.code, 0);
-        assert!(contexts::list_contexts(&deps.cfg).is_empty());
+        assert!(contexts::list_contexts(&env.cfg).is_empty());
     }
 
     #[test]
     fn new_marks_the_session_as_fresh() {
-        let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps, &mux);
+        let (env, mux) = registered();
+        let cfg = with_builtin_layout(&env.cfg);
 
-        invoke(&["new", "feat", "-r", "origin"], &deps);
+        invoke(&["new", "feat", "-r", "origin"], &cfg, &mux);
 
         assert!(!mux.commands()[0].contains("echo again"));
     }
 
     #[test]
     fn open_marks_the_session_as_recreated() {
-        let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps, &mux);
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        let cfg = with_builtin_layout(&env.cfg);
+        create(&env, "feat");
 
-        invoke(&["open", "feat"], &deps);
+        invoke(&["open", "feat"], &cfg, &mux);
 
         assert!(mux.commands()[0].contains("echo again"));
     }
 
-    fn with_builtin_layout(deps: Deps, mux: &FakeMux) -> Deps {
-        let mut cfg = Config::clone(&deps.cfg);
+    fn with_builtin_layout(cfg: &Config) -> Config {
+        let mut cfg = cfg.clone();
         cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
             builtin: crate::builtins::find("echo"),
             ..crate::layout::Pane::default()
         });
-        Deps::new(cfg, std::sync::Arc::new(mux.clone()))
+        cfg
     }
 
     #[test]
     fn new_set_passes_values_to_the_session() {
-        let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps, &mux);
+        let (env, mux) = registered();
+        let cfg = with_builtin_layout(&env.cfg);
 
         let run = invoke(
             &["new", "feat", "-r", "origin", "--set", "word=explore x"],
-            &deps,
+            &cfg,
+            &mux,
         );
 
         assert_eq!(run.code, 0);
@@ -1057,9 +1075,13 @@ mod tests {
 
     #[test]
     fn new_set_rejects_a_key_no_builtin_accepts() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["new", "feat", "-r", "origin", "--set", "word=x"], &deps);
+        let run = invoke(
+            &["new", "feat", "-r", "origin", "--set", "word=x"],
+            &env.cfg,
+            &mux,
+        );
 
         assert_eq!(run.code, 1);
         assert!(
@@ -1070,9 +1092,13 @@ mod tests {
 
     #[test]
     fn new_set_rejects_a_malformed_assignment() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["new", "feat", "-r", "origin", "--set", "word"], &deps);
+        let run = invoke(
+            &["new", "feat", "-r", "origin", "--set", "word"],
+            &env.cfg,
+            &mux,
+        );
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("--set needs KEY=VALUE"));
@@ -1080,14 +1106,15 @@ mod tests {
 
     #[test]
     fn new_set_rejects_a_repeated_key() {
-        let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps, &mux);
+        let (env, mux) = registered();
+        let cfg = with_builtin_layout(&env.cfg);
 
         let run = invoke(
             &[
                 "new", "feat", "-r", "origin", "--set", "word=a", "--set", "word=b",
             ],
-            &deps,
+            &cfg,
+            &mux,
         );
 
         assert_eq!(run.code, 1);
@@ -1096,9 +1123,9 @@ mod tests {
 
     #[test]
     fn new_rejects_an_invalid_name() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["new", "feat~1", "-r", "origin"], &deps);
+        let run = invoke(&["new", "feat~1", "-r", "origin"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("valid branch name"));
@@ -1106,10 +1133,10 @@ mod tests {
 
     #[test]
     fn open_opens_the_context_session() {
-        let (_env, deps, mux) = registered();
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        create(&env, "feat");
 
-        let run = invoke(&["open", "feat"], &deps);
+        let run = invoke(&["open", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(mux.opened(), ["feat"]);
@@ -1117,17 +1144,17 @@ mod tests {
 
     #[test]
     fn open_unarchives_an_archived_context() {
-        let (_env, deps, mux) = registered();
-        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "feat")).unwrap();
 
-        let run = invoke(&["open", "feat"], &deps);
+        let run = invoke(&["open", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("unarchived feat"));
         assert_eq!(mux.opened(), ["feat"]);
-        assert!(contexts::list_archived(&deps.cfg).is_empty());
+        assert!(contexts::list_archived(&env.cfg).is_empty());
         assert!(
-            contexts::find_context(&deps.cfg, "feat")
+            contexts::find_context(&env.cfg, "feat")
                 .unwrap()
                 .path
                 .exists()
@@ -1137,9 +1164,9 @@ mod tests {
     #[test]
     fn open_rejects_an_unknown_context() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["open", "feat"], &deps);
+        let run = invoke(&["open", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("no context 'feat'"));
@@ -1148,19 +1175,19 @@ mod tests {
     #[test]
     fn list_without_contexts() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &env.cfg, &mux);
 
         assert_eq!(run.out, "no contexts\n");
     }
 
     #[test]
     fn list_shows_each_context() {
-        let (_env, deps, _mux) = registered();
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        create(&env, "feat");
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &env.cfg, &mux);
 
         let lines: Vec<&str> = run.out.lines().collect();
         let header: Vec<&str> = lines[0].split_whitespace().collect();
@@ -1171,17 +1198,16 @@ mod tests {
 
     #[test]
     fn list_adds_a_column_per_status_column() {
-        let (_env, deps, mux) = registered();
-        let mut cfg = Config::clone(&deps.cfg);
+        let (env, mux) = registered();
+        let mut cfg = Config::clone(&env.cfg);
         cfg.status = vec![crate::config::StatusColumn {
             name: "tool".to_string(),
             source: crate::config::StatusSource::Command("echo working".to_string()),
             interval: None,
         }];
-        let deps = Deps::new(cfg, std::sync::Arc::new(mux));
-        create(&deps, "feat");
+        create(&env, "feat");
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &cfg, &mux);
 
         let lines: Vec<&str> = run.out.lines().collect();
         let header: Vec<&str> = lines[0].split_whitespace().collect();
@@ -1192,22 +1218,15 @@ mod tests {
 
     #[test]
     fn list_gives_each_checkout_a_line() {
-        let (env, deps, _mux) = registered();
+        let (env, mux) = registered();
         let tool = make_origin(env.root(), "tool", false);
-        repos::add_repo(&deps.cfg, &tool.to_string_lossy(), None).unwrap();
-        let ctx = create(&deps, "feat");
-        crate::checkout::clone(
-            &deps.cfg,
-            "tool",
-            &ctx.path.join("tool"),
-            "feat",
-            None,
-            None,
-        )
-        .unwrap();
-        invoke(&["new", "pad"], &deps);
+        repos::add_repo(&env.cfg, &tool.to_string_lossy(), None).unwrap();
+        let ctx = create(&env, "feat");
+        crate::checkout::clone(&env.cfg, "tool", &ctx.path.join("tool"), "feat", None, None)
+            .unwrap();
+        invoke(&["new", "pad"], &env.cfg, &mux);
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &env.cfg, &mux);
 
         let lines: Vec<Vec<&str>> = run
             .out
@@ -1227,21 +1246,21 @@ mod tests {
 
     #[test]
     fn list_marks_dirty_contexts() {
-        let (_env, deps, _mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         std::fs::write(ctx.checkouts[0].path.join("scratch.txt"), "x\n").unwrap();
 
-        let run = invoke(&["list"], &deps);
+        let run = invoke(&["list"], &env.cfg, &mux);
 
         assert!(run.out.contains('*'));
     }
 
     #[test]
     fn rm_deletes_the_checkout() {
-        let (_env, deps, _mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("removed feat"));
@@ -1250,11 +1269,11 @@ mod tests {
 
     #[test]
     fn rm_kills_a_running_session() {
-        let (_env, deps, mux) = registered();
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        create(&env, "feat");
         mux.state().running.push("feat".to_string());
 
-        invoke(&["rm", "feat"], &deps);
+        invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(mux.killed(), ["feat"]);
     }
@@ -1262,8 +1281,8 @@ mod tests {
     #[test]
     fn rm_of_the_current_context_removes_before_the_kill() {
         // Killing our own session ends this process; the removal must land first.
-        let (_env, deps, mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         {
             let mut state = mux.state();
             state.running.push("feat".to_string());
@@ -1271,7 +1290,7 @@ mod tests {
             state.watch = Some(ctx.path.clone());
         }
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(!ctx.path.exists());
@@ -1281,8 +1300,8 @@ mod tests {
 
     #[test]
     fn the_tui_s_request_to_open_an_archived_context_unarchives_it() {
-        let (_env, deps, mux) = registered();
-        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "feat")).unwrap();
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut io = Io {
             out: &mut out,
@@ -1292,16 +1311,16 @@ mod tests {
             name: "feat".to_string(),
         };
 
-        fulfil(&deps, &mut io, Some(request)).unwrap();
+        fulfil(&env.cfg, &lifecycle(&env.cfg, &mux), &mut io, Some(request)).unwrap();
 
-        assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
+        assert!(contexts::find_context(&env.cfg, "feat").is_ok());
         assert_eq!(mux.opened(), ["feat"]);
     }
 
     #[test]
     fn the_tui_s_request_to_replace_a_context_deletes_the_old_one_first() {
-        let (_env, deps, mux) = registered();
-        let old = create(&deps, "feat");
+        let (env, mux) = registered();
+        let old = create(&env, "feat");
         mux.state().running.push("feat".to_string());
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let mut io = Io {
@@ -1309,7 +1328,7 @@ mod tests {
             err: &mut err,
         };
         let request = crate::tui::Request::New {
-            replace: Some(deps.lifecycle.begin_delete(&old).unwrap()),
+            replace: Some(lifecycle(&env.cfg, &mux).begin_delete(&old).unwrap()),
             repos: vec![lifecycle::RepoSpec {
                 repo: "origin".to_string(),
                 base: None,
@@ -1317,12 +1336,12 @@ mod tests {
             name: "feat".to_string(),
         };
 
-        fulfil(&deps, &mut io, Some(request)).unwrap();
+        fulfil(&env.cfg, &lifecycle(&env.cfg, &mux), &mut io, Some(request)).unwrap();
 
-        assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
+        assert!(contexts::find_context(&env.cfg, "feat").is_ok());
         assert_eq!(mux.killed(), ["feat"]);
         assert_eq!(mux.opened(), ["feat"]);
-        let left = std::fs::read_dir(&deps.cfg.contexts_dir).unwrap().count();
+        let left = std::fs::read_dir(&env.cfg.contexts_dir).unwrap().count();
         assert_eq!(left, 1);
     }
 
@@ -1330,8 +1349,8 @@ mod tests {
     fn rm_kills_the_session_even_when_removal_fails() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (_env, deps, mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         mux.state().running.push("feat".to_string());
         // A read-only directory inside the checkout makes the delete fail
         // half-way: its contents cannot be unlinked.
@@ -1340,7 +1359,7 @@ mod tests {
         std::fs::write(locked.join("pin"), "x\n").unwrap();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let run = invoke(&["rm", "--force", "feat"], &deps);
+        let run = invoke(&["rm", "--force", "feat"], &env.cfg, &mux);
 
         // Unlock the leftover so the temp dir can be cleaned up.
         let leftover = ctx.path.with_file_name("feat.deleting").join("locked");
@@ -1355,19 +1374,19 @@ mod tests {
     fn rm_keeps_the_session_when_the_context_cannot_be_removed() {
         use std::os::unix::fs::PermissionsExt;
 
-        let (_env, deps, mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         mux.state().running.push("feat".to_string());
         // Nothing can be renamed in a read-only directory.
         let parent = ctx.path.parent().unwrap();
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o555)).unwrap();
 
-        let run = invoke(&["rm", "--force", "feat"], &deps);
+        let run = invoke(&["rm", "--force", "feat"], &env.cfg, &mux);
 
         std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_ne!(run.code, 0);
         assert!(mux.killed().is_empty());
-        assert!(contexts::find_context(&deps.cfg, "feat").is_ok());
+        assert!(contexts::find_context(&env.cfg, "feat").is_ok());
     }
 
     #[test]
@@ -1383,8 +1402,8 @@ mod tests {
             }
         }
 
-        let (_env, deps, mux) = registered();
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        create(&env, "feat");
         mux.state().running.push("feat".to_string());
         let (mut out, mut err) = (BrokenPipe, Vec::new());
         let mut io = Io {
@@ -1392,7 +1411,7 @@ mod tests {
             err: &mut err,
         };
 
-        let result = remove_one(&deps, &mut io, "feat", false);
+        let result = remove_one(&env.cfg, &lifecycle(&env.cfg, &mux), &mut io, "feat", false);
 
         assert!(result.is_err(), "the broken pipe must still surface");
         assert_eq!(mux.killed(), ["feat"]);
@@ -1400,11 +1419,11 @@ mod tests {
 
     #[test]
     fn rm_refuses_unpushed_work() {
-        let (_env, deps, _mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("unpushed commit"));
@@ -1413,11 +1432,11 @@ mod tests {
 
     #[test]
     fn rm_force_overrides_the_guard() {
-        let (_env, deps, _mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
 
-        let run = invoke(&["rm", "--force", "feat"], &deps);
+        let run = invoke(&["rm", "--force", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(!ctx.path.exists());
@@ -1425,11 +1444,11 @@ mod tests {
 
     #[test]
     fn rm_archived_deletes_the_archived_checkout() {
-        let (_env, deps, _mux) = registered();
-        let archived = create(&deps, "feat");
+        let (env, mux) = registered();
+        let archived = create(&env, "feat");
         contexts::archive_context(&archived).unwrap();
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(!archived.path.exists());
@@ -1437,11 +1456,11 @@ mod tests {
 
     #[test]
     fn rm_archived_kills_a_lingering_session() {
-        let (_env, deps, mux) = registered();
-        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "feat")).unwrap();
         mux.state().running.push("feat".to_string());
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(mux.killed(), ["feat"]);
@@ -1449,12 +1468,12 @@ mod tests {
 
     #[test]
     fn rm_archived_refuses_unpushed_work() {
-        let (_env, deps, _mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         commit_file(&ctx.checkouts[0].path, "work.txt", "x\n");
         contexts::archive_context(&ctx).unwrap();
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("unpushed commit"));
@@ -1463,9 +1482,9 @@ mod tests {
     #[test]
     fn rm_rejects_an_unknown_context() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["rm", "feat"], &deps);
+        let run = invoke(&["rm", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("no context 'feat'"));
@@ -1473,28 +1492,28 @@ mod tests {
 
     #[test]
     fn archive_marks_the_context_and_kills_its_session() {
-        let (_env, deps, mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         mux.state().running.push("feat".to_string());
 
-        let run = invoke(&["archive", "feat"], &deps);
+        let run = invoke(&["archive", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("archived feat"));
         assert_eq!(mux.killed(), ["feat"]);
         assert_eq!(
-            contexts::find_archived(&deps.cfg, "feat").unwrap().path,
+            contexts::find_archived(&env.cfg, "feat").unwrap().path,
             ctx.path
         );
-        assert!(contexts::find_context(&deps.cfg, "feat").is_err());
+        assert!(contexts::find_context(&env.cfg, "feat").is_err());
     }
 
     #[test]
     fn archive_rejects_an_unknown_context() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["archive", "feat"], &deps);
+        let run = invoke(&["archive", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("no context 'feat'"));
@@ -1503,20 +1522,20 @@ mod tests {
     #[test]
     fn list_archived_without_archived_contexts() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["list", "--archived"], &deps);
+        let run = invoke(&["list", "--archived"], &env.cfg, &mux);
 
         assert_eq!(run.out, "no archived contexts\n");
     }
 
     #[test]
     fn list_archived_shows_archived_contexts_only() {
-        let (_env, deps, _mux) = registered();
-        contexts::archive_context(&create(&deps, "cold")).unwrap();
-        create(&deps, "hot");
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "cold")).unwrap();
+        create(&env, "hot");
 
-        let run = invoke(&["list", "--archived"], &deps);
+        let run = invoke(&["list", "--archived"], &env.cfg, &mux);
 
         let lines: Vec<&str> = run.out.lines().collect();
         let header: Vec<&str> = lines[0].split_whitespace().collect();
@@ -1527,56 +1546,56 @@ mod tests {
 
     #[test]
     fn archive_empty_deletes_all_archived_contexts() {
-        let (_env, deps, _mux) = registered();
-        contexts::archive_context(&create(&deps, "cold")).unwrap();
-        let kept = create(&deps, "hot");
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "cold")).unwrap();
+        let kept = create(&env, "hot");
 
-        let run = invoke(&["archive", "--empty"], &deps);
+        let run = invoke(&["archive", "--empty"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("emptied archive (1 context(s))"));
-        assert!(contexts::list_archived(&deps.cfg).is_empty());
+        assert!(contexts::list_archived(&env.cfg).is_empty());
         assert!(kept.path.exists());
     }
 
     #[test]
     fn archive_empty_rejects_names() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["archive", "--empty", "feat"], &deps);
+        let run = invoke(&["archive", "--empty", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 2);
     }
 
     #[test]
     fn prune_deletes_archives_past_the_cutoff() {
-        let (_env, deps, _mux) = registered();
-        let old = create(&deps, "old");
+        let (env, mux) = registered();
+        let old = create(&env, "old");
         contexts::archive_context(&old).unwrap();
-        let fresh = create(&deps, "fresh");
+        let fresh = create(&env, "fresh");
         contexts::archive_context(&fresh).unwrap();
         contexts::backdate_archived(&old, std::time::Duration::from_secs(31 * 24 * 60 * 60));
 
-        let run = invoke(&["prune"], &deps);
+        let run = invoke(&["prune"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("pruned 1 archived context(s)"));
-        assert_eq!(contexts::list_archived(&deps.cfg), vec![fresh]);
+        assert_eq!(contexts::list_archived(&env.cfg), vec![fresh]);
     }
 
     #[test]
     fn unarchive_restores_the_context_without_opening() {
-        let (_env, deps, mux) = registered();
-        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "feat")).unwrap();
 
-        let run = invoke(&["unarchive", "feat"], &deps);
+        let run = invoke(&["unarchive", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("unarchived feat"));
         assert!(mux.opened().is_empty());
         assert!(
-            contexts::find_context(&deps.cfg, "feat")
+            contexts::find_context(&env.cfg, "feat")
                 .unwrap()
                 .path
                 .exists()
@@ -1586,9 +1605,9 @@ mod tests {
     #[test]
     fn unarchive_rejects_an_unknown_context() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["unarchive", "feat"], &deps);
+        let run = invoke(&["unarchive", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("no archived context 'feat'"));
@@ -1596,17 +1615,17 @@ mod tests {
 
     #[test]
     fn rename_keeps_the_directory_and_the_session() {
-        let (_env, deps, mux) = registered();
-        let ctx = create(&deps, "feat");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
         mux.state().running.push("feat".to_string());
 
-        let run = invoke(&["rename", "feat", "better"], &deps);
+        let run = invoke(&["rename", "feat", "better"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("renamed feat to better"));
         assert_eq!(mux.state().running, ["feat"]);
         assert!(mux.killed().is_empty());
-        let renamed = contexts::find_context(&deps.cfg, "better").unwrap();
+        let renamed = contexts::find_context(&env.cfg, "better").unwrap();
         assert_eq!(renamed.path, ctx.path);
         assert_eq!(
             crate::checkout::current_branch(&renamed.checkouts[0].path),
@@ -1616,12 +1635,15 @@ mod tests {
 
     #[test]
     fn rm_of_a_renamed_context_kills_its_session() {
-        let (_env, deps, mux) = registered();
-        create(&deps, "feat");
+        let (env, mux) = registered();
+        create(&env, "feat");
         mux.state().running.push("feat".to_string());
-        assert_eq!(invoke(&["rename", "feat", "better"], &deps).code, 0);
+        assert_eq!(
+            invoke(&["rename", "feat", "better"], &env.cfg, &mux).code,
+            0
+        );
 
-        let run = invoke(&["rm", "--force", "better"], &deps);
+        let run = invoke(&["rm", "--force", "better"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(mux.killed(), ["feat"]);
@@ -1630,23 +1652,23 @@ mod tests {
 
     #[test]
     fn rename_works_on_archived_contexts() {
-        let (_env, deps, _mux) = registered();
-        contexts::archive_context(&create(&deps, "feat")).unwrap();
+        let (env, mux) = registered();
+        contexts::archive_context(&create(&env, "feat")).unwrap();
 
-        let run = invoke(&["rename", "feat", "better"], &deps);
+        let run = invoke(&["rename", "feat", "better"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
-        assert!(contexts::find_archived(&deps.cfg, "better").is_ok());
-        assert!(contexts::list_contexts(&deps.cfg).is_empty());
+        assert!(contexts::find_archived(&env.cfg, "better").is_ok());
+        assert!(contexts::list_contexts(&env.cfg).is_empty());
     }
 
     #[test]
     fn rename_rejects_a_taken_name() {
-        let (_env, deps, _mux) = registered();
-        let ctx = create(&deps, "feat");
-        create(&deps, "other");
+        let (env, mux) = registered();
+        let ctx = create(&env, "feat");
+        create(&env, "other");
 
-        let run = invoke(&["rename", "feat", "other"], &deps);
+        let run = invoke(&["rename", "feat", "other"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("is already used"));
@@ -1656,9 +1678,9 @@ mod tests {
     #[test]
     fn rename_rejects_an_unknown_context() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["rename", "feat", "better"], &deps);
+        let run = invoke(&["rename", "feat", "better"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("no context 'feat'"));
@@ -1668,9 +1690,9 @@ mod tests {
     fn repo_add_registers() {
         let env = test_env();
         let origin = origin_repo(env.root());
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["repo", "add", &origin.to_string_lossy()], &deps);
+        let run = invoke(&["repo", "add", &origin.to_string_lossy()], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert!(run.out.contains("registered 'origin'"));
@@ -1689,9 +1711,13 @@ mod tests {
         )
         .unwrap();
         let _askpass = crate::proc::push_env("GIT_ASKPASS", &askpass.to_string_lossy());
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["repo", "add", "https://git@example.com/proj"], &deps);
+        let run = invoke(
+            &["repo", "add", "https://git@example.com/proj"],
+            &env.cfg,
+            &mux,
+        );
 
         assert_eq!(run.code, 0, "{}", run.err);
         assert!(run.out.contains("registered 'proj'"));
@@ -1705,9 +1731,13 @@ mod tests {
         let _git = https_git(env.root(), &origin);
         let _prompt = crate::proc::push_env("GIT_TERMINAL_PROMPT", "0");
         let _askpass = crate::proc::push_env("GIT_ASKPASS", "");
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["repo", "add", "https://git@example.com/proj"], &deps);
+        let run = invoke(
+            &["repo", "add", "https://git@example.com/proj"],
+            &env.cfg,
+            &mux,
+        );
 
         assert_ne!(run.code, 0);
         assert!(run.err.contains("terminal prompts disabled"), "{}", run.err);
@@ -1719,13 +1749,14 @@ mod tests {
         let env = test_env();
         let origin = origin_repo(env.root());
         let _git = https_git(env.root(), &origin);
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
         invoke(
             &["repo", "add", "https://git:s3cret@example.com/proj"],
-            &deps,
+            &env.cfg,
+            &mux,
         );
 
-        let run = invoke(&["repo", "list"], &deps);
+        let run = invoke(&["repo", "list"], &env.cfg, &mux);
 
         assert!(!run.out.contains("s3cret"), "{}", run.out);
     }
@@ -1735,29 +1766,29 @@ mod tests {
         let env = test_env();
         let origin = origin_repo(env.root());
         repos::add_repo(&env.cfg, &origin.to_string_lossy(), None).unwrap();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["repo", "list"], &deps);
+        let run = invoke(&["repo", "list"], &env.cfg, &mux);
 
         assert_eq!(run.out, format!("origin\t{}\n", origin.display()));
     }
 
     #[test]
     fn repo_rm_unregisters() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["repo", "rm", "origin"], &deps);
+        let run = invoke(&["repo", "rm", "origin"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
-        assert_eq!(invoke(&["repo", "list"], &deps).out, "");
+        assert_eq!(invoke(&["repo", "list"], &env.cfg, &mux).out, "");
     }
 
     #[test]
     fn repo_rm_rejects_unregistered() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["repo", "rm", "nope"], &deps);
+        let run = invoke(&["repo", "rm", "nope"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("not registered"));
@@ -1765,73 +1796,80 @@ mod tests {
 
     #[test]
     fn repo_default_sets_and_shows() {
-        let (_env, deps, _mux) = registered();
+        let (env, mux) = registered();
 
-        let run = invoke(&["repo", "default", "origin"], &deps);
+        let run = invoke(&["repo", "default", "origin"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
-        assert_eq!(invoke(&["repo", "default"], &deps).out, "origin\n");
+        assert_eq!(invoke(&["repo", "default"], &env.cfg, &mux).out, "origin\n");
     }
 
     #[test]
     fn repo_default_takes_several() {
-        let (_env, deps, _mux) = two_repos();
+        let (env, mux) = two_repos();
 
-        let run = invoke(&["repo", "default", "tool,origin"], &deps);
+        let run = invoke(&["repo", "default", "tool,origin"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(run.out, "default repos: origin, tool\n");
-        assert_eq!(invoke(&["repo", "default"], &deps).out, "origin\ntool\n");
+        assert_eq!(
+            invoke(&["repo", "default"], &env.cfg, &mux).out,
+            "origin\ntool\n"
+        );
     }
 
     #[test]
     fn new_adds_named_repos_to_the_defaults() {
-        let (_env, deps, _mux) = two_repos();
-        invoke(&["repo", "default", "origin"], &deps);
+        let (env, mux) = two_repos();
+        invoke(&["repo", "default", "origin"], &env.cfg, &mux);
 
-        let run = invoke(&["new", "feat", "-r", "tool@release"], &deps);
+        let run = invoke(&["new", "feat", "-r", "tool@release"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0, "{}", run.err);
-        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        let ctx = contexts::find_context(&env.cfg, "feat").unwrap();
         assert_eq!(ctx.repos(), "origin, tool");
         assert!(!ctx.path.join("tool").join("on-main.txt").exists());
     }
 
     #[test]
     fn new_no_defaults_leaves_the_defaults_out() {
-        let (_env, deps, _mux) = two_repos();
-        invoke(&["repo", "default", "origin"], &deps);
+        let (env, mux) = two_repos();
+        invoke(&["repo", "default", "origin"], &env.cfg, &mux);
 
-        invoke(&["new", "pad", "--no-defaults"], &deps);
-        invoke(&["new", "feat", "--no-defaults", "-r", "tool"], &deps);
+        invoke(&["new", "pad", "--no-defaults"], &env.cfg, &mux);
+        invoke(
+            &["new", "feat", "--no-defaults", "-r", "tool"],
+            &env.cfg,
+            &mux,
+        );
 
-        let repos = |name| contexts::find_context(&deps.cfg, name).unwrap().repos();
+        let repos = |name| contexts::find_context(&env.cfg, name).unwrap().repos();
         assert_eq!(repos("pad"), "");
         assert_eq!(repos("feat"), "tool");
     }
 
     #[test]
     fn new_without_repos_named_gets_the_defaults() {
-        let (_env, deps, _mux) = two_repos();
-        invoke(&["repo", "default", "origin", "tool"], &deps);
+        let (env, mux) = two_repos();
+        invoke(&["repo", "default", "origin", "tool"], &env.cfg, &mux);
 
-        let run = invoke(&["new", "feat"], &deps);
+        let run = invoke(&["new", "feat"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0, "{}", run.err);
-        let ctx = contexts::find_context(&deps.cfg, "feat").unwrap();
+        let ctx = contexts::find_context(&env.cfg, "feat").unwrap();
         assert_eq!(ctx.repos(), "origin, tool");
     }
 
     #[test]
     fn repo_default_clear() {
-        let (_env, deps, _mux) = registered();
-        invoke(&["repo", "default", "origin"], &deps);
+        let (env, mux) = registered();
+        invoke(&["repo", "default", "origin"], &env.cfg, &mux);
 
-        let run = invoke(&["repo", "default", "--clear"], &deps);
+        let run = invoke(&["repo", "default", "--clear"], &env.cfg, &mux);
 
         assert_eq!(run.code, 0);
         assert_eq!(
-            invoke(&["repo", "default"], &deps).out,
+            invoke(&["repo", "default"], &env.cfg, &mux).out,
             "no default repos\n"
         );
     }
@@ -1839,9 +1877,9 @@ mod tests {
     #[test]
     fn repo_default_rejects_unregistered() {
         let env = test_env();
-        let (deps, _mux) = deps_for(&env);
+        let mux = FakeMux::default();
 
-        let run = invoke(&["repo", "default", "nope"], &deps);
+        let run = invoke(&["repo", "default", "nope"], &env.cfg, &mux);
 
         assert_eq!(run.code, 1);
         assert!(run.err.contains("not registered"));
