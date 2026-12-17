@@ -133,7 +133,7 @@ pub fn quote(s: &str) -> String {
 }
 
 #[cfg(test)]
-pub use test_env::{EnvGuard, fake_cli, push_env};
+pub use test_env::{EnvGuard, fake_cli, push_env, remove_at_exit};
 
 #[cfg(test)]
 mod test_env {
@@ -141,9 +141,28 @@ mod test_env {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
 
     static GIT_ISOLATION: OnceLock<(tempfile::TempDir, PathBuf)> = OnceLock::new();
+
+    static DOOMED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+    /// Delete the directory when the process exits. For directories owned
+    /// by statics, which are never dropped.
+    pub fn remove_at_exit(dir: &Path) {
+        extern "C" fn remove_all() {
+            if let Ok(doomed) = DOOMED.lock() {
+                for dir in doomed.iter() {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+            }
+        }
+        let mut doomed = DOOMED.lock().unwrap();
+        if doomed.is_empty() {
+            unsafe { libc::atexit(remove_all) };
+        }
+        doomed.push(dir.to_path_buf());
+    }
 
     /// A git config for every test subprocess, so that no test reads the
     /// user's. It applies to every program because any of them may run git.
@@ -156,6 +175,7 @@ mod test_env {
                 "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n",
             )
             .expect("write isolated gitconfig");
+            remove_at_exit(dir.path());
             (dir, path)
         });
         path

@@ -320,6 +320,7 @@ pub mod fixtures {
             std::fs::create_dir(&repo).unwrap();
             git(&["init"], &repo);
             commit_file(&repo, "README.md", "hello\n");
+            crate::proc::remove_at_exit(dir.path());
             dir
         });
         copy_dir(&template.path().join("repo"), &path);
