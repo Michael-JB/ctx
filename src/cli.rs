@@ -17,13 +17,17 @@ use crate::status;
 
 /// Injectable dependencies shared by all commands.
 pub struct Deps {
-    pub cfg: Config,
-    pub mux: std::sync::Arc<dyn Multiplexer>,
+    pub cfg: std::sync::Arc<Config>,
+    pub lifecycle: Lifecycle,
 }
 
 impl Deps {
-    fn lifecycle(&self) -> Lifecycle<'_> {
-        Lifecycle::new(&self.cfg, self.mux.as_ref())
+    pub fn new(cfg: Config, mux: std::sync::Arc<dyn Multiplexer>) -> Deps {
+        let cfg = std::sync::Arc::new(cfg);
+        Deps {
+            lifecycle: Lifecycle::new(cfg.clone(), mux),
+            cfg,
+        }
     }
 }
 
@@ -216,7 +220,7 @@ fn create_and_open(
         Some(name) => name,
         None => contexts::random_name(&deps.cfg)?,
     };
-    let lifecycle = deps.lifecycle();
+    let lifecycle = &deps.lifecycle;
     let ctx = lifecycle.create(specs, &name, &lifecycle::Refreshes::new())?;
     writeln!(io.out, "created {} at {}", ctx.name, ctx.path.display())?;
     if session.detach {
@@ -230,7 +234,7 @@ fn create_and_open(
 fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
     let ctx = contexts::find_context(&deps.cfg, name)?;
     let specs = parse_specs(&[repos.to_string()]);
-    deps.lifecycle()
+    deps.lifecycle
         .add_repos(&ctx, &specs, &lifecycle::Refreshes::new())?;
     for spec in &specs {
         writeln!(
@@ -246,7 +250,7 @@ fn cmd_add(deps: &Deps, io: &mut Io, name: &str, repos: &str) -> Result<()> {
 
 fn cmd_open(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_any(&deps.cfg, name)?;
-    deps.lifecycle().open(&ctx, lifecycle::Launch::Resume, || {
+    deps.lifecycle.open(&ctx, lifecycle::Launch::Resume, || {
         let _ = writeln!(io.out, "unarchived {}", ctx.name);
     })
 }
@@ -379,7 +383,7 @@ fn remove_one(deps: &Deps, io: &mut Io, name: &str, force: bool) -> Result<()> {
             ));
         }
     }
-    let lifecycle = deps.lifecycle();
+    let lifecycle = &deps.lifecycle;
     // If this fails, the context is unchanged and keeps its session.
     let deletion = lifecycle.begin_delete(&ctx)?;
     let mut echoed = Ok(());
@@ -396,7 +400,7 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
             writeln!(io.err, "error: --empty takes no context names")?;
             return Ok(2);
         }
-        let count = deps.lifecycle().empty_archive()?;
+        let count = deps.lifecycle.empty_archive()?;
         writeln!(io.out, "emptied archive ({count} context(s))")?;
         return Ok(0);
     }
@@ -417,15 +421,13 @@ fn cmd_archive(deps: &Deps, io: &mut Io, names: &[String], empty: bool) -> Resul
 /// Archive one context, reporting problems as errors instead of proceeding.
 fn archive_one(deps: &Deps, io: &mut Io, name: &str) -> Result<()> {
     let ctx = contexts::find_context(&deps.cfg, name)?;
-    deps.lifecycle().archive(&ctx)?;
+    deps.lifecycle.archive(&ctx)?;
     writeln!(io.out, "archived {}", ctx.name)?;
     Ok(())
 }
 
 fn cmd_prune(deps: &Deps, io: &mut Io) -> Result<()> {
-    let count = deps
-        .lifecycle()
-        .prune_archive(std::time::SystemTime::now())?;
+    let count = deps.lifecycle.prune_archive(std::time::SystemTime::now())?;
     writeln!(io.out, "pruned {count} archived context(s)")?;
     Ok(())
 }
@@ -464,7 +466,7 @@ fn cmd_tui(deps: &Deps, io: &mut Io, exit_on_open: bool) -> Result<()> {
     // When the multiplexer can open sessions in place (e.g. inside tmux),
     // the TUI handles everything itself and exits with no request. The
     // requests below are the fallback for terminal-takeover attaches.
-    let app = crate::tui::CtxTui::new(deps.cfg.clone(), deps.mux.clone(), exit_on_open);
+    let app = crate::tui::CtxTui::new(deps.cfg.clone(), deps.lifecycle.clone(), exit_on_open);
     app.check_for_update();
     fulfil(deps, io, app.run()?)
 }
@@ -474,7 +476,7 @@ fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Res
     match request {
         Some(crate::tui::Request::Open { name }) => {
             let ctx = contexts::find_any(&deps.cfg, &name)?;
-            deps.lifecycle()
+            deps.lifecycle
                 .open(&ctx, lifecycle::Launch::Resume, || {})?;
         }
         Some(crate::tui::Request::New {
@@ -483,7 +485,7 @@ fn fulfil(deps: &Deps, io: &mut Io, request: Option<crate::tui::Request>) -> Res
             name,
         }) => {
             if let Some(deletion) = replace {
-                deps.lifecycle().finish_delete(deletion, || {})?;
+                deps.lifecycle.finish_delete(deletion, || {})?;
             }
             create_and_open(deps, io, &repos, Some(name), SessionArgs::default())?;
         }
@@ -686,7 +688,7 @@ pub fn main() -> i32 {
         }
     };
     let mux = get_multiplexer(cfg.multiplexer);
-    let deps = Deps { cfg, mux };
+    let deps = Deps::new(cfg, mux);
     match dispatch(cli, &deps, &mut io) {
         Ok(code) => code,
         Err(error) => report(&error, &mut io),
@@ -751,10 +753,7 @@ mod tests {
     fn deps_for(env: &TestEnv) -> (Deps, FakeMux) {
         let mux = FakeMux::default();
         (
-            Deps {
-                cfg: env.cfg.clone(),
-                mux: std::sync::Arc::new(mux.clone()),
-            },
+            Deps::new(env.cfg.clone(), std::sync::Arc::new(mux.clone())),
             mux,
         )
     }
@@ -934,7 +933,7 @@ mod tests {
     #[test]
     fn new_detach_marks_the_session_as_fresh() {
         let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps);
+        let deps = with_builtin_layout(deps, &mux);
 
         invoke(&["new", "feat", "-r", "origin", "--detach"], &deps);
 
@@ -982,7 +981,7 @@ mod tests {
     fn new_without_repos_set_passes_values_to_the_session() {
         let env = test_env();
         let (deps, mux) = deps_for(&env);
-        let deps = with_builtin_layout(deps);
+        let deps = with_builtin_layout(deps, &mux);
 
         let run = invoke(&["new", "pad", "--set", "word=explore x"], &deps);
 
@@ -1015,7 +1014,7 @@ mod tests {
     #[test]
     fn new_marks_the_session_as_fresh() {
         let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps);
+        let deps = with_builtin_layout(deps, &mux);
 
         invoke(&["new", "feat", "-r", "origin"], &deps);
 
@@ -1025,7 +1024,7 @@ mod tests {
     #[test]
     fn open_marks_the_session_as_recreated() {
         let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps);
+        let deps = with_builtin_layout(deps, &mux);
         create(&deps, "feat");
 
         invoke(&["open", "feat"], &deps);
@@ -1033,19 +1032,19 @@ mod tests {
         assert!(mux.commands()[0].contains("echo again"));
     }
 
-    fn with_builtin_layout(deps: Deps) -> Deps {
-        let mut cfg = deps.cfg;
+    fn with_builtin_layout(deps: Deps, mux: &FakeMux) -> Deps {
+        let mut cfg = Config::clone(&deps.cfg);
         cfg.layout = crate::layout::Node::Pane(crate::layout::Pane {
             builtin: crate::builtins::find("echo"),
             ..crate::layout::Pane::default()
         });
-        Deps { cfg, mux: deps.mux }
+        Deps::new(cfg, std::sync::Arc::new(mux.clone()))
     }
 
     #[test]
     fn new_set_passes_values_to_the_session() {
         let (_env, deps, mux) = registered();
-        let deps = with_builtin_layout(deps);
+        let deps = with_builtin_layout(deps, &mux);
 
         let run = invoke(
             &["new", "feat", "-r", "origin", "--set", "word=explore x"],
@@ -1081,8 +1080,8 @@ mod tests {
 
     #[test]
     fn new_set_rejects_a_repeated_key() {
-        let (_env, deps, _mux) = registered();
-        let deps = with_builtin_layout(deps);
+        let (_env, deps, mux) = registered();
+        let deps = with_builtin_layout(deps, &mux);
 
         let run = invoke(
             &[
@@ -1172,12 +1171,14 @@ mod tests {
 
     #[test]
     fn list_adds_a_column_per_status_column() {
-        let (_env, mut deps, _mux) = registered();
-        deps.cfg.status = vec![crate::config::StatusColumn {
+        let (_env, deps, mux) = registered();
+        let mut cfg = Config::clone(&deps.cfg);
+        cfg.status = vec![crate::config::StatusColumn {
             name: "tool".to_string(),
             source: crate::config::StatusSource::Command("echo working".to_string()),
             interval: None,
         }];
+        let deps = Deps::new(cfg, std::sync::Arc::new(mux));
         create(&deps, "feat");
 
         let run = invoke(&["list"], &deps);
@@ -1308,7 +1309,7 @@ mod tests {
             err: &mut err,
         };
         let request = crate::tui::Request::New {
-            replace: Some(deps.lifecycle().begin_delete(&old).unwrap()),
+            replace: Some(deps.lifecycle.begin_delete(&old).unwrap()),
             repos: vec![lifecycle::RepoSpec {
                 repo: "origin".to_string(),
                 base: None,

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::builtins::Place;
@@ -97,14 +98,22 @@ pub struct Deletion {
     doomed: PathBuf,
 }
 
-pub struct Lifecycle<'a> {
-    cfg: &'a Config,
-    mux: &'a dyn Multiplexer,
+/// The operations on a context that involve its checkouts or its session.
+#[derive(Clone)]
+pub struct Lifecycle {
+    cfg: Arc<Config>,
+    mux: Arc<dyn Multiplexer>,
 }
 
-impl<'a> Lifecycle<'a> {
-    pub fn new(cfg: &'a Config, mux: &'a dyn Multiplexer) -> Lifecycle<'a> {
+impl Lifecycle {
+    pub fn new(cfg: Arc<Config>, mux: Arc<dyn Multiplexer>) -> Lifecycle {
         Lifecycle { cfg, mux }
+    }
+
+    /// Whether opening a context returns control instead of taking over
+    /// the terminal.
+    pub fn opens_in_place(&self) -> bool {
+        self.mux.can_open_in_place()
     }
 
     /// Create a context with one checkout per spec; `specs` may be empty.
@@ -112,14 +121,14 @@ impl<'a> Lifecycle<'a> {
     /// session yet.
     pub fn create(&self, specs: &[RepoSpec], name: &str, refreshes: &Refreshes) -> Result<Context> {
         self.check_specs(specs)?;
-        let (ctx, branch) = contexts::claim(self.cfg, name)?;
+        let (ctx, branch) = contexts::claim(&self.cfg, name)?;
         if let Err(err) = self.clone_all(&ctx.path, &branch, specs, refreshes) {
             // Remove a partial context so the name is free for a retry.
             let _ = contexts::remove_context(&ctx);
             return Err(err);
         }
         let ctx = contexts::reload(&ctx);
-        crate::envfile::write(self.cfg, &ctx)?;
+        crate::envfile::write(&self.cfg, &ctx)?;
         contexts::touch(&ctx);
         Ok(ctx)
     }
@@ -145,11 +154,11 @@ impl<'a> Lifecycle<'a> {
             .iter()
             .map(|checkout| checkout::current_branch(&checkout.path))
             .find(|branch| !branch.is_empty())
-            .unwrap_or_else(|| contexts::first_branch(self.cfg, ctx));
+            .unwrap_or_else(|| contexts::first_branch(&self.cfg, ctx));
         // A failed clone removes its own directory. Successful clones are kept.
         let cloned = self.clone_all(&ctx.path, &branch, specs, refreshes);
         let grown = contexts::reload(ctx);
-        crate::envfile::write(self.cfg, &grown)?;
+        crate::envfile::write(&self.cfg, &grown)?;
         // Include the clones that succeeded even if another clone failed.
         let added: Vec<PathBuf> = grown
             .checkouts
@@ -294,13 +303,13 @@ impl<'a> Lifecycle<'a> {
 
     /// Take every archived context out of the listings, see `begin_delete`.
     pub fn begin_empty_archive(&self) -> Result<Vec<Deletion>> {
-        self.begin_delete_all(&contexts::list_archived(self.cfg))
+        self.begin_delete_all(&contexts::list_archived(&self.cfg))
     }
 
     /// Take the archived contexts that are old enough to prune as of `now`
     /// out of the listings, see `begin_delete`.
     pub fn begin_prune(&self, now: SystemTime) -> Result<Vec<Deletion>> {
-        self.begin_delete_all(&contexts::prunable(self.cfg, now))
+        self.begin_delete_all(&contexts::prunable(&self.cfg, now))
     }
 
     /// Delete every archived context; how many went.
@@ -334,7 +343,7 @@ impl<'a> Lifecycle<'a> {
     /// session.
     /// Killing the session a client is attached to would close the client.
     fn switch_away(&self, ctx: &Context) {
-        for other in contexts::list_contexts(self.cfg) {
+        for other in contexts::list_contexts(&self.cfg) {
             if other.path == ctx.path || !self.mux.is_running(&other.dir_name()) {
                 continue;
             }
@@ -349,7 +358,7 @@ impl<'a> Lifecycle<'a> {
             if spec.repo.is_empty() || spec.base.as_deref() == Some("") {
                 return msg("a repo is written <repo> or <repo>@<branch>, with neither part empty");
             }
-            repos::registered(self.cfg, &spec.repo)?;
+            repos::registered(&self.cfg, &spec.repo)?;
             if specs[..index].iter().any(|other| other.repo == spec.repo) {
                 return msg(format!("repo '{}' is given twice", spec.repo));
             }
@@ -366,7 +375,7 @@ impl<'a> Lifecycle<'a> {
         specs: &[RepoSpec],
         refreshes: &Refreshes,
     ) -> Result<()> {
-        let cfg = self.cfg;
+        let cfg = &self.cfg;
         std::thread::scope(|scope| {
             let clones: Vec<_> = specs
                 .iter()
@@ -405,7 +414,7 @@ pub mod fixtures {
         refreshes: &Refreshes,
     ) -> Result<Context> {
         let mux = crate::multiplexers::fake::FakeMux::default();
-        Lifecycle::new(cfg, &mux).create(specs, name, refreshes)
+        Lifecycle::new(Arc::new(cfg.clone()), Arc::new(mux)).create(specs, name, refreshes)
     }
 
     /// `Lifecycle::add_repos`.
@@ -416,7 +425,7 @@ pub mod fixtures {
         refreshes: &Refreshes,
     ) -> Result<Context> {
         let mux = crate::multiplexers::fake::FakeMux::default();
-        Lifecycle::new(cfg, &mux).add_repos(ctx, specs, refreshes)
+        Lifecycle::new(Arc::new(cfg.clone()), Arc::new(mux)).add_repos(ctx, specs, refreshes)
     }
 
     /// A test config with the repo `origin` registered and the context
@@ -999,6 +1008,10 @@ mod tests {
         assert!(err.to_string().contains(".deleting"));
     }
 
+    fn lifecycle(env: &TestEnv, mux: &FakeMux) -> Lifecycle {
+        Lifecycle::new(Arc::new(env.cfg.clone()), Arc::new(mux.clone()))
+    }
+
     /// A context with a session, and one more context with a session.
     fn two_sessions() -> (TestEnv, FakeMux, Context, Context) {
         let (env, _origin) = registered();
@@ -1017,7 +1030,7 @@ mod tests {
         let mux = FakeMux::default();
 
         let mut unarchived = false;
-        Lifecycle::new(&env.cfg, &mux)
+        lifecycle(&env, &mux)
             .open(&ctx, Launch::Resume, || unarchived = true)
             .unwrap();
 
@@ -1030,7 +1043,7 @@ mod tests {
     fn archive_ends_the_session() {
         let (env, mux, one, _two) = two_sessions();
 
-        Lifecycle::new(&env.cfg, &mux).archive(&one).unwrap();
+        lifecycle(&env, &mux).archive(&one).unwrap();
 
         assert!(is_archived(&one));
         assert_eq!(mux.calls(), [Call::Kill("one".to_string())]);
@@ -1041,7 +1054,7 @@ mod tests {
         let (env, mux, one, _two) = two_sessions();
         mux.state().current = Some("one".to_string());
 
-        Lifecycle::new(&env.cfg, &mux).archive(&one).unwrap();
+        lifecycle(&env, &mux).archive(&one).unwrap();
 
         assert_eq!(
             mux.calls(),
@@ -1054,7 +1067,7 @@ mod tests {
         let (env, mux, one, _two) = two_sessions();
         archive_context(&one).unwrap();
 
-        let err = Lifecycle::new(&env.cfg, &mux).archive(&one);
+        let err = lifecycle(&env, &mux).archive(&one);
 
         assert!(err.is_err());
         assert!(mux.calls().is_empty());
@@ -1064,7 +1077,7 @@ mod tests {
     fn delete_removes_the_files_and_ends_the_session() {
         let (env, mux, one, two) = two_sessions();
 
-        Lifecycle::new(&env.cfg, &mux).delete(&one).unwrap();
+        lifecycle(&env, &mux).delete(&one).unwrap();
 
         assert!(!one.path.exists());
         assert_eq!(list_contexts(&env.cfg).len(), 1);
@@ -1076,7 +1089,7 @@ mod tests {
     fn delete_of_the_current_session_kills_it_last() {
         let (env, mux, one, _two) = two_sessions();
         mux.state().current = Some("one".to_string());
-        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+        let lifecycle = lifecycle(&env, &mux);
 
         let deletion = lifecycle.begin_delete(&one).unwrap();
         assert!(mux.calls().is_empty());
@@ -1121,7 +1134,7 @@ mod tests {
         let renamed = rename_context(&env.cfg, &ctx, "second").unwrap();
         let mux = FakeMux::default();
 
-        Lifecycle::new(&env.cfg, &mux)
+        lifecycle(&env, &mux)
             .open(&renamed, Launch::Resume, || {})
             .unwrap();
 
@@ -1134,9 +1147,7 @@ mod tests {
         let ctx = context(&env, "origin", "feat");
         let mux = FakeMux::default();
 
-        Lifecycle::new(&env.cfg, &mux)
-            .start(&ctx, Launch::Resume)
-            .unwrap();
+        lifecycle(&env, &mux).start(&ctx, Launch::Resume).unwrap();
 
         let session = mux.state().sessions[0].clone();
         assert_eq!(session.cwd, ctx.path);
@@ -1155,7 +1166,7 @@ mod tests {
             ..crate::layout::Pane::default()
         });
         let mux = FakeMux::default();
-        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+        let lifecycle = lifecycle(&env, &mux);
         let refreshes = Refreshes::default();
         let empty = lifecycle.create(&[], "feat", &refreshes).unwrap();
         crate::builtins::fake::told();
@@ -1183,7 +1194,7 @@ mod tests {
         let mux = FakeMux::default();
         let values = HashMap::from([("word".to_string(), "hi".to_string())]);
 
-        Lifecycle::new(&env.cfg, &mux)
+        lifecycle(&env, &mux)
             .open(&ctx, Launch::Fresh(&values), || {})
             .unwrap();
 
@@ -1198,7 +1209,7 @@ mod tests {
         let (env, mux, one, _two) = two_sessions();
         mux.state().kill_fails = true;
 
-        let err = Lifecycle::new(&env.cfg, &mux).delete(&one);
+        let err = lifecycle(&env, &mux).delete(&one);
 
         assert!(err.is_err());
         let left: Vec<_> = std::fs::read_dir(&env.cfg.contexts_dir)
@@ -1212,7 +1223,7 @@ mod tests {
     fn delete_reports_the_files_gone_before_it_ends_its_own_session() {
         let (env, mux, one, _two) = two_sessions();
         mux.state().current = Some("one".to_string());
-        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+        let lifecycle = lifecycle(&env, &mux);
         let deletion = lifecycle.begin_delete(&one).unwrap();
         let mut kills_at_report = None;
 
@@ -1232,7 +1243,7 @@ mod tests {
         let kept = context(&env, "origin", "live");
 
         let mux = FakeMux::default();
-        Lifecycle::new(&env.cfg, &mux).empty_archive().unwrap();
+        lifecycle(&env, &mux).empty_archive().unwrap();
 
         assert_eq!(list_archived(&env.cfg), vec![]);
         assert_eq!(list_contexts(&env.cfg), vec![kept]);
@@ -1254,10 +1265,7 @@ mod tests {
 
         assert_eq!(prunable(&env.cfg, now), vec![old.clone()]);
         let mux = FakeMux::default();
-        assert_eq!(
-            Lifecycle::new(&env.cfg, &mux).prune_archive(now).unwrap(),
-            1
-        );
+        assert_eq!(lifecycle(&env, &mux).prune_archive(now).unwrap(), 1);
 
         assert_eq!(list_archived(&env.cfg), vec![fresh]);
         assert_eq!(list_contexts(&env.cfg), vec![live]);
@@ -1271,7 +1279,7 @@ mod tests {
         let mux = FakeMux::default();
         mux.state().running.push("feat".to_string());
 
-        Lifecycle::new(&env.cfg, &mux).empty_archive().unwrap();
+        lifecycle(&env, &mux).empty_archive().unwrap();
 
         assert_eq!(mux.killed(), ["feat"]);
     }
@@ -1291,7 +1299,7 @@ mod tests {
         mux.state().running.push("two".to_string());
         mux.state().kill_fails = true;
 
-        let emptied = Lifecycle::new(&env.cfg, &mux).empty_archive();
+        let emptied = lifecycle(&env, &mux).empty_archive();
 
         assert!(emptied.is_err());
         let left: Vec<_> = std::fs::read_dir(&env.cfg.contexts_dir)
@@ -1307,7 +1315,7 @@ mod tests {
         let ctx = context(&env, "origin", "feat");
         crate::status::set_agent_status(&ctx.path, Some("working"));
         let mux = FakeMux::default();
-        let lifecycle = Lifecycle::new(&env.cfg, &mux);
+        let lifecycle = lifecycle(&env, &mux);
 
         lifecycle.open(&ctx, Launch::Resume, || {}).unwrap();
         assert!(!crate::status::agent_status_file(&ctx.path).exists());
