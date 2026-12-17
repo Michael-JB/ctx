@@ -1,5 +1,18 @@
 # Changelog
 
+## [3.1.0](https://github.com/Michael-JB/ctx/compare/v3.0.1...v3.1.0) (2026-12-17)
+
+
+### Features
+
+* a narrow TUI keeps names and repos visible, dropping branches first ([3e32ccc](https://github.com/Michael-JB/ctx/commit/3e32ccc873f16eaeb186c2f627ce19c081682efe))
+* the TUI groups a context's repos under its name ([e47726a](https://github.com/Michael-JB/ctx/commit/e47726a724ce3f5746aea927cc2e9e8bcd460c24))
+
+
+### Bug Fixes
+
+* archiving or deleting the current context keeps the client attached ([4eb286e](https://github.com/Michael-JB/ctx/commit/4eb286ec63d9d8d05cad8a58d5eddd6070f44734))
+
 ## [3.0.1](https://github.com/Michael-JB/ctx/compare/v3.0.0...v3.0.1) (2026-12-17)
 
 
